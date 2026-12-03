@@ -17,6 +17,7 @@ from . import catcor_research
 from . import collector
 from . import db
 from . import delivery_behavior
+from . import depositories
 from . import fed_structure
 from . import margin_sim
 from . import models
@@ -191,6 +192,23 @@ async def vault_flow_db(
         raise HTTPException(400, "metal must be XAG or XAU")
     rows = vault_flow.classify_rows(db.get_vault_flow(metal, since=since, depository=depository))
     return {"success": True, "data": rows}
+
+
+@api_router.get("/depositories/db")
+async def depositories_db():
+    """Hand-maintained depository reference + event log (Stock & Flow Story #3)."""
+    return {"success": True, "data": depositories.reference_view()}
+
+
+@api_router.get("/depositories/db/dossier")
+async def depositories_dossier_db(depository: str = Query(...), metal: str = Query("XAG")):
+    metal = metal.upper()
+    if metal not in ("XAG", "XAU"):
+        raise HTTPException(400, "metal must be XAG or XAU")
+    data = depositories.dossier(metal, depository)
+    if data is None:
+        raise HTTPException(404, f"Unknown depository {depository!r}")
+    return {"success": True, "data": data}
 
 
 @api_router.get("/vault-flow/db/system")

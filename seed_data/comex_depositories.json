@@ -1,0 +1,541 @@
+{
+  "reviewed_as_of": "2026-12-03",
+  "note": "Hand-maintained from specs/stock-and-flow-spec.md Appendices A/B. Coordinates are city-level centroids entered by hand (not geocoded). CME reports inventory per depository company, not per facility.",
+  "depositories": [
+    {
+      "depository_name": "ASAHI DEPOSITORY LLC",
+      "display_name": "Asahi Depository",
+      "operator": "Asahi Depository LLC",
+      "parent_company": null,
+      "parent_confidence": null,
+      "metals_approved": null,
+      "approval_notes": "Blauvelt, NY approval per CME regularity notice (date not captured).",
+      "facilities": [
+        {
+          "address": "875 Western Hwy",
+          "city": "Blauvelt",
+          "state": "NY",
+          "lat": 41.0648,
+          "lon": -73.9593,
+          "coord_precision": "city",
+          "address_source": "City: CME regularity notice. Street: BullionStar blog (third-party).",
+          "address_confidence": "third-party",
+          "note": null,
+          "image_url": null,
+          "image_license": null,
+          "image_attribution": null
+        }
+      ]
+    },
+    {
+      "depository_name": "BRINK'S, INC.",
+      "display_name": "Brink's",
+      "operator": "Brink's, Inc.",
+      "parent_company": null,
+      "parent_confidence": null,
+      "metals_approved": [
+        "gold",
+        "silver"
+      ],
+      "approval_notes": "580 Fifth Ave added Aug 2010 (CFTC rule filing).",
+      "facilities": [
+        {
+          "address": "580 Fifth Ave (World Diamond Tower)",
+          "city": "New York",
+          "state": "NY",
+          "lat": 40.759,
+          "lon": -73.9786,
+          "coord_precision": "city",
+          "address_source": "CFTC rule filing, Aug 2010",
+          "address_confidence": "regulator filing",
+          "note": "Dated; verify current.",
+          "image_url": null,
+          "image_license": null,
+          "image_attribution": null
+        },
+        {
+          "address": "652 Kent Ave",
+          "city": "Brooklyn",
+          "state": "NY",
+          "lat": 40.6782,
+          "lon": -73.9442,
+          "coord_precision": "city",
+          "address_source": "CFTC rule filing, Aug 2010",
+          "address_confidence": "regulator filing",
+          "note": "Dated; verify current.",
+          "image_url": null,
+          "image_license": null,
+          "image_attribution": null
+        },
+        {
+          "address": "184-45 147th Ave",
+          "city": "Springfield Gardens",
+          "state": "NY",
+          "lat": 40.6613,
+          "lon": -73.7621,
+          "coord_precision": "city",
+          "address_source": "CFTC rule filing, Aug 2010",
+          "address_confidence": "regulator filing",
+          "note": "Dated; verify current.",
+          "image_url": null,
+          "image_license": null,
+          "image_attribution": null
+        }
+      ]
+    },
+    {
+      "depository_name": "CNT DEPOSITORY, INC.",
+      "display_name": "CNT Depository",
+      "operator": "CNT Depository, Inc.",
+      "parent_company": "A-Mark Precious Metals",
+      "parent_confidence": "third-party (verify in A-Mark's 10-K)",
+      "metals_approved": null,
+      "approval_notes": null,
+      "facilities": [
+        {
+          "address": "722 Bedford St",
+          "city": "Bridgewater",
+          "state": "MA",
+          "lat": 41.9904,
+          "lon": -70.9753,
+          "coord_precision": "city",
+          "address_source": "Third-party (multiple)",
+          "address_confidence": "third-party",
+          "note": null,
+          "image_url": null,
+          "image_license": null,
+          "image_attribution": null
+        }
+      ]
+    },
+    {
+      "depository_name": "DELAWARE DEPOSITORY",
+      "display_name": "Delaware Depository",
+      "operator": "Delaware Depository Service Co.",
+      "parent_company": null,
+      "parent_confidence": null,
+      "metals_approved": null,
+      "approval_notes": "More than one approved site; CME reports one combined figure for the company.",
+      "facilities": [
+        {
+          "address": "3601 N Market St",
+          "city": "Wilmington",
+          "state": "DE",
+          "lat": 39.7459,
+          "lon": -75.5466,
+          "coord_precision": "city",
+          "address_source": "CFTC rule filing (2010)",
+          "address_confidence": "regulator filing",
+          "note": null,
+          "image_url": null,
+          "image_license": null,
+          "image_attribution": null
+        },
+        {
+          "address": "4 Meco Circle",
+          "city": "Wilmington",
+          "state": "DE",
+          "lat": 39.7459,
+          "lon": -75.5466,
+          "coord_precision": "city",
+          "address_source": "CME advisory SER-5104 (2010)",
+          "address_confidence": "exchange-published",
+          "note": "A further site (4200 Governor Printz Blvd) appears in third-party sources only; not listed.",
+          "image_url": null,
+          "image_license": null,
+          "image_attribution": null
+        }
+      ]
+    },
+    {
+      "depository_name": "HSBC BANK, USA",
+      "display_name": "HSBC Bank USA",
+      "operator": "HSBC Bank USA",
+      "parent_company": null,
+      "parent_confidence": null,
+      "metals_approved": null,
+      "approval_notes": null,
+      "facilities": [
+        {
+          "address": "1 West 39th St",
+          "city": "New York",
+          "state": "NY",
+          "lat": 40.7523,
+          "lon": -73.9822,
+          "coord_precision": "city",
+          "address_source": "BullionStar (third-party)",
+          "address_confidence": "third-party",
+          "note": null,
+          "image_url": null,
+          "image_license": null,
+          "image_attribution": null
+        }
+      ]
+    },
+    {
+      "depository_name": "INTERNATIONAL DEPOSITORY SERVICES OF DELAWARE",
+      "display_name": "International Depository Services (IDS) of Delaware",
+      "operator": "International Depository Services of Delaware",
+      "parent_company": null,
+      "parent_confidence": null,
+      "metals_approved": null,
+      "approval_notes": null,
+      "facilities": [
+        {
+          "address": null,
+          "city": "New Castle",
+          "state": "DE",
+          "lat": 39.662,
+          "lon": -75.5663,
+          "coord_precision": "city",
+          "address_source": "Third-party, city-level only",
+          "address_confidence": "third-party",
+          "note": "Street address not captured.",
+          "image_url": null,
+          "image_license": null,
+          "image_attribution": null
+        }
+      ]
+    },
+    {
+      "depository_name": "JP MORGAN CHASE BANK NA",
+      "display_name": "JPMorgan Chase Bank",
+      "operator": "JPMorgan Chase Bank, N.A.",
+      "parent_company": "JPMorgan Chase & Co.",
+      "parent_confidence": "documented",
+      "metals_approved": [
+        "gold",
+        "silver",
+        "platinum",
+        "palladium"
+      ],
+      "approval_notes": "Additional vault space approved Oct 2012 (CFTC filing).",
+      "facilities": [
+        {
+          "address": null,
+          "city": "New York",
+          "state": "NY",
+          "lat": 40.7081,
+          "lon": -74.0094,
+          "coord_precision": "city",
+          "address_source": "Building history documented; current vault location unconfirmed",
+          "address_confidence": "third-party",
+          "note": "Historically beneath 1 Chase Manhattan Plaza (now 28 Liberty St). Current location unconfirmed — city-level pin only.",
+          "image_url": null,
+          "image_license": null,
+          "image_attribution": null
+        }
+      ]
+    },
+    {
+      "depository_name": "LOOMIS INTERNATIONAL (US) LLC",
+      "display_name": "Loomis International (US)",
+      "operator": "Loomis International (US) LLC",
+      "parent_company": null,
+      "parent_confidence": null,
+      "metals_approved": null,
+      "approval_notes": null,
+      "facilities": [
+        {
+          "address": "130 Sheridan Blvd",
+          "city": "Inwood",
+          "state": "NY",
+          "lat": 40.6256,
+          "lon": -73.7396,
+          "coord_precision": "city",
+          "address_source": "Third-party; conflicting reports (also reported near JFK)",
+          "address_confidence": "third-party",
+          "note": "Verify.",
+          "image_url": null,
+          "image_license": null,
+          "image_attribution": null
+        }
+      ]
+    },
+    {
+      "depository_name": "MALCA-AMIT USA, LLC",
+      "display_name": "Malca-Amit USA",
+      "operator": "Malca-Amit Armored, Inc.",
+      "parent_company": null,
+      "parent_confidence": null,
+      "metals_approved": [
+        "silver"
+      ],
+      "approval_notes": "CME regularity approval for silver, Apr 2025.",
+      "facilities": [
+        {
+          "address": null,
+          "city": "Fairfield",
+          "state": "NJ",
+          "lat": 40.8826,
+          "lon": -74.304,
+          "coord_precision": "city",
+          "address_source": "CME regularity notice (city-level)",
+          "address_confidence": "exchange-published",
+          "note": null,
+          "image_url": null,
+          "image_license": null,
+          "image_attribution": null
+        }
+      ]
+    },
+    {
+      "depository_name": "MANFRA, TORDELLA & BROOKES, LLC",
+      "display_name": "Manfra, Tordella & Brookes (MTB)",
+      "operator": "Manfra, Tordella & Brookes, LLC",
+      "parent_company": "MKS PAMP group",
+      "parent_confidence": "reported (BullionStar)",
+      "metals_approved": null,
+      "approval_notes": "Took over the former Scotia Mocatta COMEX vault, 2021-03-01.",
+      "facilities": [
+        {
+          "address": "230-59 International Airport Center Blvd, Bldg C",
+          "city": "Jamaica",
+          "state": "NY",
+          "lat": 40.6413,
+          "lon": -73.7781,
+          "coord_precision": "city",
+          "address_source": "BullionStar, Mar 2021 (third-party)",
+          "address_confidence": "third-party",
+          "note": "Beside JFK; former Scotia Mocatta vault.",
+          "image_url": null,
+          "image_license": null,
+          "image_attribution": null
+        }
+      ]
+    },
+    {
+      "depository_name": "STONEX PRECIOUS METALS LLC",
+      "display_name": "StoneX Precious Metals",
+      "operator": "StoneX Precious Metals LLC",
+      "parent_company": "StoneX Group",
+      "parent_confidence": "documented",
+      "metals_approved": [
+        "gold",
+        "silver",
+        "platinum",
+        "palladium"
+      ],
+      "approval_notes": "CME approval Apr 2025; location not captured.",
+      "facilities": []
+    },
+    {
+      "depository_name": "TEXAS PRECIOUS METALS, LLC",
+      "display_name": "Texas Precious Metals",
+      "operator": "Texas Precious Metals, LLC",
+      "parent_company": null,
+      "parent_confidence": null,
+      "metals_approved": null,
+      "approval_notes": "Appears in AV's vault data; not covered by the original research — location not captured.",
+      "facilities": []
+    }
+  ],
+  "events": [
+    {
+      "depository_name": "MANFRA, TORDELLA & BROOKES, LLC",
+      "event_date": "1990",
+      "date_precision": "year",
+      "title": "Scotia Mocatta takes over a COMEX vault beneath 4 World Trade Center (1990s)",
+      "summary": "Taken over from Swiss Bank Corporation, in a sub-basement of 4 WTC.",
+      "confidence": "reported",
+      "sources": [
+        "https://www.bullionstar.com/blogs/ronan-manly/scotia-sells-its-comex-ny-vault-in-slow-motion-exit-from-gold-and-silver-markets/"
+      ]
+    },
+    {
+      "depository_name": "MANFRA, TORDELLA & BROOKES, LLC",
+      "event_date": "1997",
+      "date_precision": "year",
+      "title": "Bank of Nova Scotia takes over Iron Mountain Depository",
+      "summary": "Acquires its vault under 26 Broadway.",
+      "confidence": "reported",
+      "sources": [
+        "https://www.bullionstar.com/blogs/ronan-manly/scotia-sells-its-comex-ny-vault-in-slow-motion-exit-from-gold-and-silver-markets/"
+      ]
+    },
+    {
+      "depository_name": "MANFRA, TORDELLA & BROOKES, LLC",
+      "event_date": "2001-09-11",
+      "date_precision": "day",
+      "title": "4 WTC destroyed with Scotia Mocatta's vault beneath it",
+      "summary": "Per NYMEX the vault held 379,036 oz gold and 29,942,619 oz silver. The eight vault employees escaped unharmed.",
+      "confidence": "documented",
+      "sources": [
+        "CNN (contemporaneous reprint)",
+        "https://www.heraldnet.com/news/treasure-is-found-in-wtc-rubble/",
+        "https://collection.911memorial.org/Detail/objects/119471"
+      ]
+    },
+    {
+      "depository_name": "MANFRA, TORDELLA & BROOKES, LLC",
+      "event_date": "2001-10",
+      "date_precision": "month",
+      "title": "Metal recovered and moved to a newly licensed Brink's depository in Brooklyn",
+      "summary": "Recovered from the rubble by an exchange-approved carrier; restored as deliverable against COMEX contracts (Oct–Nov 2001).",
+      "confidence": "documented",
+      "sources": [
+        "https://www.dawn.com/news/6748",
+        "https://www.heraldnet.com/news/treasure-is-found-in-wtc-rubble/"
+      ]
+    },
+    {
+      "depository_name": "MANFRA, TORDELLA & BROOKES, LLC",
+      "event_date": null,
+      "date_precision": "year",
+      "title": "Silver recovered from the Ground Zero vault used for commemorative coins",
+      "summary": "Scotia supplied 3,800 oz of recovered silver; 'September 11' coins were later marketed as relics. Date after 2001, not captured.",
+      "confidence": "documented",
+      "sources": [
+        "https://nnp.library.wustl.edu (Numismatic News, Article2909)",
+        "https://www.coinbooks.org/esylum_v06n32a20.html"
+      ]
+    },
+    {
+      "depository_name": "MANFRA, TORDELLA & BROOKES, LLC",
+      "event_date": null,
+      "date_precision": "year",
+      "title": "Scotia's COMEX vault relocates to International Airport Center beside JFK",
+      "summary": "Date not captured.",
+      "confidence": "reported",
+      "sources": [
+        "https://www.bullionstar.com/blogs/ronan-manly/scotia-sells-its-comex-ny-vault-in-slow-motion-exit-from-gold-and-silver-markets/"
+      ]
+    },
+    {
+      "depository_name": "MANFRA, TORDELLA & BROOKES, LLC",
+      "event_date": "2021-03-01",
+      "date_precision": "day",
+      "title": "Scotia withdraws its NY vault's COMEX approval; MTB takes over",
+      "summary": "MTB (MKS PAMP group) took over the JFK vault and its registered and eligible inventory. Scotia then held the highest registered silver of any COMEX operator (~32M oz), per BullionStar.",
+      "confidence": "documented",
+      "sources": [
+        "CME notice 2021-03-01 (withdrawal)",
+        "https://www.bullionstar.com/blogs/ronan-manly/scotia-sells-its-comex-ny-vault-in-slow-motion-exit-from-gold-and-silver-markets/"
+      ]
+    },
+    {
+      "depository_name": "BRINK'S, INC.",
+      "event_date": "2001",
+      "date_precision": "year",
+      "title": "Brooklyn facility newly licensed to receive Scotia Mocatta's WTC metal",
+      "summary": "",
+      "confidence": "documented",
+      "sources": [
+        "https://www.dawn.com/news/6748"
+      ]
+    },
+    {
+      "depository_name": "BRINK'S, INC.",
+      "event_date": "2010-08",
+      "date_precision": "month",
+      "title": "580 Fifth Ave (World Diamond Tower) added as a licensed depository",
+      "summary": "COMEX gold/silver, NYMEX platinum/palladium.",
+      "confidence": "documented",
+      "sources": [
+        "CFTC rule filing rul082310nymexandcomex001.pdf"
+      ]
+    },
+    {
+      "depository_name": "JP MORGAN CHASE BANK NA",
+      "event_date": "1961",
+      "date_precision": "year",
+      "title": "One Chase Manhattan Plaza completed",
+      "summary": "Five floors below grade; the Chase vault is reported to occupy its lowest basement level.",
+      "confidence": "documented",
+      "sources": [
+        "https://www.globest.com/2013/10/18/one-chase-plaza-sold-for-over-700m/",
+        "BullionStar 'Keys to the Gold Vaults' Part 2 (vault level: reported)"
+      ]
+    },
+    {
+      "depository_name": "JP MORGAN CHASE BANK NA",
+      "event_date": "2010",
+      "date_precision": "year",
+      "title": "JPM reportedly reopens a New York vault mothballed in the 1990s",
+      "summary": "Sourced to a 2013 ZeroHedge repost of its own Oct 2010 report; original news source not found.",
+      "confidence": "reported",
+      "sources": [
+        "ZeroHedge 2013 repost (find the original Reuters/news source before upgrading)"
+      ]
+    },
+    {
+      "depository_name": "JP MORGAN CHASE BANK NA",
+      "event_date": "2012-10-16",
+      "date_precision": "day",
+      "title": "CME approves additional vault space for JPMC",
+      "summary": "Gold, silver, platinum, palladium; also approved as Exchange Licensed Weighmaster for silver.",
+      "confidence": "documented",
+      "sources": [
+        "CFTC filing rul102612nymexandcomex001.pdf"
+      ]
+    },
+    {
+      "depository_name": "JP MORGAN CHASE BANK NA",
+      "event_date": "2013-10",
+      "date_precision": "month",
+      "title": "JPMorgan sells 1 Chase Manhattan Plaza to Fosun for $725M",
+      "summary": "Stayed on as anchor tenant; building renamed 28 Liberty St. Fosun later gained approval to convert the five below-grade floors to retail. Whether JPM's COMEX vault is still there is unconfirmed.",
+      "confidence": "documented",
+      "sources": [
+        "https://www.globest.com/2013/10/18/one-chase-plaza-sold-for-over-700m/",
+        "Wikipedia: 28 Liberty Street"
+      ]
+    },
+    {
+      "depository_name": "JP MORGAN CHASE BANK NA",
+      "event_date": null,
+      "date_precision": "year",
+      "title": "UNVERIFIED CLAIM: tunnel between Chase vault and the NY Fed gold vault at 33 Liberty St",
+      "summary": "Single anonymous 2012 ZeroHedge comment, amplified in 2013. A 2002 forum post placed the Fed's auxiliary vault at B5 of 1 CMP; BullionStar concludes the auxiliary vault is likely there but calls the evidence circumstantial. The NY Fed has only said the auxiliary vault is 'near the main gold vault'. Shown as lore, not fact.",
+      "confidence": "unverified",
+      "sources": [
+        "https://www.bullionstar.com/blogs/ronan-manly/keys-gold-vaults-new-york-fed-part-2-auxiliary-vault/",
+        "https://www.bullionstar.com/gold-university/new-york-fed-gold-vaults"
+      ]
+    },
+    {
+      "depository_name": "DELAWARE DEPOSITORY",
+      "event_date": "2010-01-15",
+      "date_precision": "day",
+      "title": "4 Meco Circle, Wilmington, DE becomes available for COMEX silver storage",
+      "summary": "",
+      "confidence": "documented",
+      "sources": [
+        "CME advisory SER-5104"
+      ]
+    },
+    {
+      "depository_name": "MALCA-AMIT USA, LLC",
+      "event_date": "2025-04",
+      "date_precision": "month",
+      "title": "CME regularity approval for silver (Fairfield, NJ)",
+      "summary": "",
+      "confidence": "documented",
+      "sources": [
+        "https://www.cmegroup.com/notices/market-regulation/2025/04/mkr04-08-25.html"
+      ]
+    },
+    {
+      "depository_name": "STONEX PRECIOUS METALS LLC",
+      "event_date": "2025-04",
+      "date_precision": "month",
+      "title": "CME approval for gold, silver, platinum and palladium",
+      "summary": "",
+      "confidence": "documented",
+      "sources": [
+        "https://www.cmegroup.com/notices/market-regulation/2025/04/mkr04-15-25.html"
+      ]
+    },
+    {
+      "depository_name": null,
+      "event_date": "2026-08-04",
+      "date_precision": "day",
+      "title": "CME approves a depository at Hempstead, NY for silver/platinum/palladium",
+      "summary": "Company name not captured; check the notice.",
+      "confidence": "documented",
+      "sources": [
+        "https://www.cmegroup.com/notices/market-regulation/2026/08/08-04-26c.html"
+      ]
+    }
+  ]
+}

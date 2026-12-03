@@ -1939,5 +1939,95 @@
         "note": "Replace-all from the seed on every load; the seed file is the record. Only confirmed rows are entered, so gaps (the 2026-01-30 and 2026-02-02 levels, anything after 2026-02-06, any Micro Silver figure) stay gaps rather than guesses."
       }
     ]
+  },
+  {
+    "key": "comex_depositories",
+    "label": "COMEX Depository Reference & Event Log",
+    "origin": "Hand-maintained seed (seed_data/comex_depositories.json) from CME Market Regulation notices, CFTC rule filings and BullionStar vault posts. No upstream request: cmegroup.com blocks automated access. Every event carries a confidence tag (documented / reported / unverified); unverified lore is labelled, never shown as fact. Coordinates are city-level centroids entered by hand, not geocoded. CME reports inventory per depository company, not per facility.",
+    "sourceKeys": [
+      "comex_depository_reference"
+    ],
+    "curl": "# no upstream; read what AV serves:\ncurl http://localhost:8000/api/v1/depositories/db",
+    "tables": [
+      {
+        "name": "comex_depository",
+        "fields": [
+          [
+            "depository_name",
+            "PK — base name as CME prints it (\"- ENHANCED DELIVERY\" suffix stripped)"
+          ],
+          [
+            "display_name",
+            "Readable name"
+          ],
+          [
+            "operator",
+            "Operating company"
+          ],
+          [
+            "parent_company",
+            "Parent, with parent_confidence stating how sure"
+          ],
+          [
+            "metals_approved",
+            "JSON array; NULL = not captured (not 'none')"
+          ],
+          [
+            "approval_notes",
+            "Free text"
+          ]
+        ]
+      },
+      {
+        "name": "comex_depository_facility",
+        "fields": [
+          [
+            "depository_name",
+            "Joins comex_depository"
+          ],
+          [
+            "address / city / state",
+            "As far as published"
+          ],
+          [
+            "lat / lon / coord_precision",
+            "City-level centroid unless stated"
+          ],
+          [
+            "address_source / address_confidence",
+            "exchange-published, regulator filing, or third-party"
+          ],
+          [
+            "image_*",
+            "Reserved for licensed images only"
+          ]
+        ]
+      },
+      {
+        "name": "comex_depository_event",
+        "fields": [
+          [
+            "depository_name",
+            "NULL when the event concerns no single current depository"
+          ],
+          [
+            "event_date / date_precision",
+            "day, month or year; NULL if unknown"
+          ],
+          [
+            "title / summary",
+            "What happened"
+          ],
+          [
+            "confidence",
+            "documented, reported or unverified"
+          ],
+          [
+            "sources",
+            "JSON array of URLs/citations"
+          ]
+        ]
+      }
+    ]
   }
 ]

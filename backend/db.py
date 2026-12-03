@@ -76,6 +76,41 @@ CREATE TABLE IF NOT EXISTS comex_vault_flow (
     PRIMARY KEY (metal, depository, report_date)
 );
 
+CREATE TABLE IF NOT EXISTS comex_depository (
+    depository_name TEXT PRIMARY KEY,   -- base name as CME prints it (variants like "- ENHANCED DELIVERY" stripped)
+    display_name TEXT,
+    operator TEXT,
+    parent_company TEXT,
+    parent_confidence TEXT,
+    metals_approved TEXT,               -- JSON array or NULL (unknown, not "none")
+    approval_notes TEXT
+);
+
+CREATE TABLE IF NOT EXISTS comex_depository_facility (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    depository_name TEXT NOT NULL,
+    address TEXT, city TEXT, state TEXT,
+    lat REAL, lon REAL,
+    coord_precision TEXT,               -- 'city' today: hand-entered centroids, not geocoded
+    address_source TEXT,
+    address_confidence TEXT,            -- exchange-published | regulator filing | third-party
+    note TEXT,
+    image_url TEXT, image_license TEXT, image_attribution TEXT
+);
+
+CREATE TABLE IF NOT EXISTS comex_depository_event (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    depository_name TEXT,               -- NULL when the event concerns no single current depository
+    event_date TEXT,                    -- NULL / approximate allowed
+    date_precision TEXT,                -- day | month | year
+    title TEXT NOT NULL,
+    summary TEXT,
+    confidence TEXT NOT NULL,           -- documented | reported | unverified
+    sources TEXT,                       -- JSON array
+    created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS gold_volume_oi (
     date TEXT PRIMARY KEY,
     open_interest REAL,
@@ -1013,6 +1048,57 @@ def get_vault_flow(metal: str, since: str | None = None, depository: str | None 
     q += " ORDER BY report_date, depository"
     with get_conn() as conn:
         return [dict(r) for r in conn.execute(q, args).fetchall()]
+
+
+def replace_comex_depository_reference(depositories: list[dict], events: list[dict]):
+    """Replace-all load of the hand-maintained vault reference seed (same shape
+    as futures_margin_requirements: the seed file is the record)."""
+    import json as _json
+    with get_conn() as conn:
+        for t in ("comex_depository", "comex_depository_facility", "comex_depository_event"):
+            conn.execute(f"DELETE FROM {t}")
+        for d in depositories:
+            conn.execute(
+                """INSERT INTO comex_depository (depository_name, display_name, operator,
+                   parent_company, parent_confidence, metals_approved, approval_notes)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (d["depository_name"], d.get("display_name"), d.get("operator"),
+                 d.get("parent_company"), d.get("parent_confidence"),
+                 _json.dumps(d["metals_approved"]) if d.get("metals_approved") is not None else None,
+                 d.get("approval_notes")),
+            )
+            for f in d.get("facilities", []):
+                conn.execute(
+                    """INSERT INTO comex_depository_facility (depository_name, address, city, state,
+                       lat, lon, coord_precision, address_source, address_confidence, note,
+                       image_url, image_license, image_attribution)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (d["depository_name"], f.get("address"), f.get("city"), f.get("state"),
+                     f.get("lat"), f.get("lon"), f.get("coord_precision"), f.get("address_source"),
+                     f.get("address_confidence"), f.get("note"), f.get("image_url"),
+                     f.get("image_license"), f.get("image_attribution")),
+                )
+        for e in events:
+            conn.execute(
+                """INSERT INTO comex_depository_event (depository_name, event_date, date_precision,
+                   title, summary, confidence, sources) VALUES (?,?,?,?,?,?,?)""",
+                (e.get("depository_name"), e.get("event_date"), e.get("date_precision"),
+                 e["title"], e.get("summary"), e["confidence"], _json.dumps(e.get("sources", []))),
+            )
+
+
+def get_comex_depository_reference() -> dict:
+    import json as _json
+    with get_conn() as conn:
+        deps = [dict(r) for r in conn.execute("SELECT * FROM comex_depository ORDER BY display_name").fetchall()]
+        facs = [dict(r) for r in conn.execute("SELECT * FROM comex_depository_facility ORDER BY id").fetchall()]
+        evs = [dict(r) for r in conn.execute(
+            "SELECT * FROM comex_depository_event ORDER BY (event_date IS NULL), event_date, id").fetchall()]
+    for d in deps:
+        d["metals_approved"] = _json.loads(d["metals_approved"]) if d["metals_approved"] else None
+    for e in evs:
+        e["sources"] = _json.loads(e["sources"]) if e["sources"] else []
+    return {"depositories": deps, "facilities": facs, "events": evs}
 
 
 def get_gold_aggregate_history(limit: int | None = None) -> list[dict]:

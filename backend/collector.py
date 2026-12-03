@@ -65,6 +65,7 @@ from fastapi import HTTPException
 
 from . import catcor
 from . import db
+from . import depositories
 from . import fed_structure
 from . import margin_sim
 from . import sources
@@ -2616,6 +2617,13 @@ async def _fetch_and_persist_futures_margins() -> dict:
     return {"rows": len(seed["rows"])}
 
 
+async def _fetch_and_persist_comex_depository_reference() -> dict:
+    """Reloads seed_data/comex_depositories.json (Stock & Flow Story #3). No
+    upstream request — CME blocks automated access, so a human maintains it."""
+    seed = depositories.persist_seed()
+    return {"depositories": len(seed["depositories"]), "events": len(seed["events"])}
+
+
 async def _fetch_and_persist_yahoo_daily_close() -> dict:
     """Real daily (not month-end) Yahoo closes for both metals — one
     settlement_price instrument (XAG_YAHOO_DAILY_CLOSE/XAU_YAHOO_DAILY_CLOSE)
@@ -3264,6 +3272,14 @@ def register_sources() -> None:
         tables=["futures_margin_requirements"],
         cadence=CadenceSpec(trigger="manual_only", fire_at_startup=True),
         rate_limit=RateLimitSpec(kind="undocumented", note="No upstream request at all: reads seed_data/futures_margins.json, which ships with the code. cmegroup.com refuses automated requests (403) and its terms prohibit them, so each margin change is transcribed by hand."),
+    ))
+    # Stock & Flow Story #3: hand-maintained vault reference + event log.
+    sources.register(SourceDefinition(
+        key="comex_depository_reference", label="COMEX Depository Reference & Event Log (hand-maintained seed)",
+        affinity_group="static_internal", fetch_fn=_fetch_and_persist_comex_depository_reference,
+        tables=["comex_depository", "comex_depository_facility", "comex_depository_event"],
+        cadence=CadenceSpec(trigger="manual_only", fire_at_startup=True),
+        rate_limit=RateLimitSpec(kind="undocumented", note="No upstream request: reads seed_data/comex_depositories.json, which ships with the code. CME blocks automated access, so operators, facilities and history are transcribed by hand."),
     ))
     # Fed Operational Flow (more-fed-spec.md, Story #5). Two tables under
     # one source key, same shape ofac_sanctions already uses for four —
