@@ -175,7 +175,21 @@ export default function VaultDossier({
     const m = {};
     for (const r of stock) m[r.date] = { ...r };
     for (const r of flow) m[r.date] = { ...(m[r.date] || { date: r.date }), received: r.received, withdrawn: r.withdrawn, relabel: r.relabel };
-    return Object.values(m).sort((a, b) => a.date.localeCompare(b.date));
+    const rows = Object.values(m).sort((a, b) => a.date.localeCompare(b.date));
+    // Stacked areas treat a missing value as 0 (giant downward spikes on flow-only
+    // dates). Bridge only INTERIOR gaps with the last real reading (as-of) and
+    // drop rows outside the stock series' own coverage; never extend past it.
+    const first = stock.length ? stock[0].date : null;
+    const last = stock.length ? stock[stock.length - 1].date : null;
+    let prev = null;
+    const out = [];
+    for (const r of rows) {
+      if (first == null || r.date < first || r.date > last) continue;
+      if (r.registered != null) prev = r;
+      else if (prev) { r.registered = prev.registered; r.eligible = prev.eligible; r.total = prev.total; }
+      out.push(r);
+    }
+    return out;
   }, [stock, flow]);
 
   // Axis scaling: stock axis hugs the data with headroom below so the flow bars
