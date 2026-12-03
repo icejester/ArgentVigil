@@ -171,6 +171,13 @@ export default function VaultDossier({
     return rows.map((r) => { cum += r.received + r.withdrawn; return { ...r, net: r.received + r.withdrawn, cumulative: cum }; });
   }, [flowDaily, weekly]);
 
+  const combined = useMemo(() => {
+    const m = {};
+    for (const r of stock) m[r.date] = { ...r };
+    for (const r of flow) m[r.date] = { ...(m[r.date] || { date: r.date }), received: r.received, withdrawn: r.withdrawn, relabel: r.relabel };
+    return Object.values(m).sort((a, b) => a.date.localeCompare(b.date));
+  }, [stock, flow]);
+
   if (error) return <div><button className="comex-range-btn" onClick={onBack}>← Back</button><div className="comex-error">{error}</div></div>;
   if (!data) return <div className="comex-loading">Loading dossier…</div>;
 
@@ -181,12 +188,6 @@ export default function VaultDossier({
   const todayPhysical = todaysFlow.reduce((s, r) => s + ((r.physical_net_oz) ?? 0), 0);
   const todayRelabel = todaysFlow.reduce((s, r) => s + (r.reg_adjustment ?? 0), 0);
 
-  const combined = useMemo(() => {
-    const m = {};
-    for (const r of stock) m[r.date] = { ...r };
-    for (const r of flow) m[r.date] = { ...(m[r.date] || { date: r.date }), received: r.received, withdrawn: r.withdrawn, relabel: r.relabel };
-    return Object.values(m).sort((a, b) => a.date.localeCompare(b.date));
-  }, [stock, flow]);
   const chartPin = nearestRowDate(combined, pinnedDate);
   const chartFields = [
     { key: "total", label: "Total", color: "#e6e9f0" },
