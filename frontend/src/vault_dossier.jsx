@@ -178,6 +178,27 @@ export default function VaultDossier({
     return Object.values(m).sort((a, b) => a.date.localeCompare(b.date));
   }, [stock, flow]);
 
+  // Axis scaling: stock axis hugs the data with headroom below so the flow bars
+  // get their own band; flow axis is symmetric about zero (equal-size in/out)
+  // and sized so bars occupy the lower ~third rather than fighting the stock.
+  const scale = useMemo(() => {
+    let lo = Infinity, hi = -Infinity, m = 0;
+    for (const r of combined) {
+      if (r.registered != null) lo = Math.min(lo, r.registered);
+      if (r.total != null) hi = Math.max(hi, r.total);
+      for (const v of [r.received, r.withdrawn, r.relabel]) if (v != null) m = Math.max(m, Math.abs(v));
+    }
+    if (!isFinite(lo) || !isFinite(hi)) return { stock: ["auto", "auto"], flow: ["auto", "auto"], flowTicks: undefined, dec: 1 };
+    const span = Math.max(hi - lo, hi * 0.02, 1);
+    const fm = (m || 1) * 1.1;
+    return {
+      stock: [Math.max(0, lo - span * 0.9), hi + span * 0.08],
+      flow: [-fm, fm * 3.2],
+      flowTicks: [-fm, 0, fm],
+      dec: span < 2e6 ? 2 : 1,
+    };
+  }, [combined]);
+
   if (error) return <div><button className="comex-range-btn" onClick={onBack}>← Back</button><div className="comex-error">{error}</div></div>;
   if (!data) return <div className="comex-loading">Loading dossier…</div>;
 
@@ -305,8 +326,8 @@ export default function VaultDossier({
             <ComposedChart data={combined} stackOffset="sign" barCategoryGap="12%" onClick={(st) => st?.activeLabel && onPin?.(st.activeLabel)}>
               <CartesianGrid stroke="#232938" />
               <XAxis dataKey="date" ticks={xTicks(combined, 10)} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
-              <YAxis yAxisId="stock" domain={["auto", "auto"]} tickFormatter={(v) => `${(v / 1e6).toFixed(1)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
-              <YAxis yAxisId="flow" orientation="right" tickFormatter={(v) => `${(v / 1e6).toFixed(1)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+              <YAxis yAxisId="stock" domain={scale.stock} allowDataOverflow tickFormatter={(v) => `${(v / 1e6).toFixed(scale.dec)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+              <YAxis yAxisId="flow" orientation="right" domain={scale.flow} allowDataOverflow ticks={scale.flowTicks} tickFormatter={(v) => `${(v / 1e6).toFixed(scale.dec)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
               <ReferenceLine yAxisId="flow" y={0} stroke="#5b657b" />
               {chartPin && <ReferenceLine yAxisId="stock" x={chartPin} stroke="#e0a84c" strokeDasharray="3 3" />}
               <Tooltip content={<RowTooltipContent rows={combined} fields={chartFields} />} />
