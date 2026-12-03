@@ -2,7 +2,6 @@ import { useState, useEffect, useCallback } from "react";
 import {
   ComposedChart,
   Bar,
-  Area,
   Line,
   XAxis,
   YAxis,
@@ -70,28 +69,14 @@ const RECLASSIFICATION_LEGEND = [
   {
     key: "total",
     readKey: "total_oz",
-    label: "Total vault volume (right axis)",
+    label: "Total vault volume",
     color: TOTAL_VOLUME_COLOR,
     eli5: "Total COMEX holdings (registered + eligible) each day — the physical stack itself, on its own right-hand axis since its scale is far larger than the day-to-day change the bars show.",
   },
   {
-    key: "registered",
-    readKey: "registered_oz",
-    label: "Registered share of the area",
-    color: STOCK_REG_COLOR,
-    eli5: "COMEX warranted metal, deliverable against a contract. The lower band of the stack.",
-  },
-  {
-    key: "eligible",
-    readKey: "eligible_oz",
-    label: "Eligible share of the area",
-    color: STOCK_ELIG_COLOR,
-    eli5: "COMEX metal stored but not warranted. The area under the total line is divided by each day's registered share, so the boundary shows how much of the stack is registered; the exact ounces are in the tooltip and the readout here.",
-  },
-  {
     key: "normal",
     readKey: "total_delta",
-    label: "Normal move (right axis)",
+    label: "Normal move",
     color: NORMAL_COLOR,
     eli5: "A day's change in the total stack where either delivery-notice volume covers at least 10% of the registered move, or the move is small/flat enough not to trigger a check. Most days.",
   },
@@ -110,6 +95,14 @@ const RECLASSIFICATION_LEGEND = [
     eli5: "The mirror case: registered inventory fell, but that day's real delivery-notice volume covered less than 10% of the drop — consistent with registered stock being re-designated back to eligible (still in the vault, never left) rather than metal actually being withdrawn from COMEX custody.",
   },
 ];
+
+const PCT_LEGEND = {
+  key: "registered_pct",
+  label: "Registered % of total",
+  color: STOCK_REG_COLOR,
+  fmt: (v) => (v == null ? "—" : `${v.toFixed(2)}%`),
+  eli5: "Registered (warranted, deliverable) ounces divided by total COMEX ounces (registered + eligible), each day. Its own axis, since a percentage and an ounce count can't share one. A rising share means more of the stack is warranted; the tooltip carries the exact ounces.",
+};
 
 function fmt_oz(v) {
   if (v == null) return "—";
@@ -202,7 +195,7 @@ function ReclassificationTooltipContent({ active, label, rows }) {
       </div>
       <div style={{ color: TEXT_MUTED }}>Delivery volume: {fmt_oz(d.delivery_volume_oz)}</div>
       <div style={{ color: TEXT_MUTED }}>Total in vault: {fmt_oz(d.total_oz)}</div>
-      <div style={{ color: STOCK_REG_COLOR }}>Registered: {fmt_oz(d.registered_oz)}</div>
+      <div style={{ color: STOCK_REG_COLOR }}>Registered: {fmt_oz(d.registered_oz)}{d.registered_pct != null ? ` (${d.registered_pct.toFixed(2)}% of total)` : ""}</div>
       <div style={{ color: STOCK_ELIG_COLOR }}>Eligible: {fmt_oz(d.eligible_oz)}</div>
     </div>
   );
@@ -210,6 +203,7 @@ function ReclassificationTooltipContent({ active, label, rows }) {
 
 function ReclassificationChart({ reclassification, sfWindow, sfCustomStart, sfCustomEnd, pinnedDate, onPin }) {
   const [clickedKey, setClickedKey] = useState(null);
+  const [clickedPct, setClickedPct] = useState(false);
 
   function toggle(key) {
     setClickedKey((prev) => (prev === key ? null : key));
@@ -235,29 +229,15 @@ function ReclassificationChart({ reclassification, sfWindow, sfCustomStart, sfCu
   // Original axes: change bars on the left (niceAxis), total stack on the right.
   const deltaAxis = niceAxis(rows.map((d) => d.total_delta).filter((v) => v != null), { includeZero: true });
   const totalAxis = niceAxis(rows.map((d) => d.total_oz).filter((v) => v != null));
-  // The area under the total line is split registered / eligible. Registered
-  // usually sits far below the zoomed total axis, so the split is drawn
-  // proportionally: each day's area (axis floor -> total) is divided by that
-  // day's registered share. The true ounces are in the tooltip. Stacked areas
-  // read a missing value as 0, so interior gaps are bridged with the last real
-  // reading and leading rows without one are dropped.
-  const floor = totalAxis.domain[0];
-  const chartRows = [];
-  let prev = null;
-  for (const d of rows) {
-    const r = { ...d };
-    if (r.registered_oz != null && r.total_oz != null && r.total_oz > 0) {
-      r.eligible_oz = r.total_oz - r.registered_oz;
-      const share = r.registered_oz / r.total_oz;
-      r.band_reg = floor + Math.max(r.total_oz - floor, 0) * share;
-      r.band_elig = Math.max(r.total_oz - floor, 0) * (1 - share);
-      prev = r;
-    } else if (prev) {
-      r.registered_oz = prev.registered_oz; r.eligible_oz = prev.eligible_oz;
-      r.band_reg = prev.band_reg; r.band_elig = prev.band_elig;
-    } else continue;
-    chartRows.push(r);
-  }
+  // Registered share of the total stack, computed per day from real readings
+  // only — null (a gap) when either is missing, never filled.
+  const chartRows = rows.map((d) => ({
+    ...d,
+    eligible_oz: d.registered_oz != null && d.total_oz != null ? d.total_oz - d.registered_oz : null,
+    registered_pct: d.registered_oz != null && d.total_oz ? (d.registered_oz / d.total_oz) * 100 : null,
+  }));
+  const pctVals = chartRows.map((d) => d.registered_pct).filter((v) => v != null);
+  const pctAxis = niceAxis(pctVals);
   const coverageNote = coverageStart
     ? `Delivery-notice data only exists from ${coverageStart} onward — days before that can't be checked for a flag, and are not shown as confirmed clean.`
     : `No delivery-notice data persisted yet — no day can currently be checked for a flag.`;
@@ -271,7 +251,7 @@ function ReclassificationChart({ reclassification, sfWindow, sfCustomStart, sfCu
   return (
     <>
       <div className="flow-panel-note">
-        The COMEX physical stack, day by day: the blue line is total vault volume (right axis); the area beneath it is split into registered and eligible shares; bars (left axis) show the day's change in the total — green for a normal move, red when a registered increase looks like
+        The COMEX physical stack, day by day: the blue line is total vault volume (right axis); bars (left axis) show the day's change in the total — green for a normal move, red when a registered increase looks like
         reclassification of existing eligible stock rather than fresh metal arriving, amber when a
         registered decrease looks like de-registration back to eligible rather than metal actually
         leaving COMEX custody (both: delivery-notice volume covered less than 10% of the move —
@@ -280,7 +260,7 @@ function ReclassificationChart({ reclassification, sfWindow, sfCustomStart, sfCu
         {coverageNote}
         {onPin && " Click a bar to pin this date across the Stock & Flow charts below."}
       </div>
-      <ResponsiveContainer width="100%" height={300}>
+      <ResponsiveContainer width="100%" height={280}>
         <ComposedChart
           data={chartRows}
                     margin={{ top: 4, right: 20, left: 12, bottom: 4 }}
@@ -299,12 +279,6 @@ function ReclassificationChart({ reclassification, sfWindow, sfCustomStart, sfCu
           <Tooltip content={<ReclassificationTooltipContent rows={chartRows} />} />
           {pinnedDateSnapped && <ReferenceLine yAxisId="delta" x={pinnedDateSnapped} stroke="#e0a84c" strokeDasharray="3 3" />}
           <ReferenceLine yAxisId="delta" y={0} stroke="#4a5268" />
-          <Area yAxisId="total" type="monotone" dataKey="band_reg" stackId="s" stroke={STOCK_REG_COLOR}
-            strokeWidth={clickedKey === "registered" ? 4 : 2.5} strokeOpacity={seriesOpacity(clickedKey, "registered")}
-            fill={STOCK_REG_COLOR} fillOpacity={seriesOpacity(clickedKey, "registered", 0.35)} connectNulls isAnimationActive={false} />
-          <Area yAxisId="total" type="monotone" dataKey="band_elig" stackId="s" stroke={STOCK_ELIG_COLOR}
-            strokeWidth={clickedKey === "eligible" ? 4 : 2.5} strokeOpacity={seriesOpacity(clickedKey, "eligible")}
-            fill={STOCK_ELIG_COLOR} fillOpacity={seriesOpacity(clickedKey, "eligible", 0.25)} connectNulls isAnimationActive={false} />
           <Bar yAxisId="delta" dataKey="total_delta" isAnimationActive={false}>
             {chartRows.map((d) => {
               const k = d.flag_type ?? "normal";
@@ -316,6 +290,20 @@ function ReclassificationChart({ reclassification, sfWindow, sfCustomStart, sfCu
         </ComposedChart>
       </ResponsiveContainer>
       <ClickLegend items={RECLASSIFICATION_LEGEND} clicked={clickedKey} onClick={setClickedKey} rows={chartRows} pinnedDate={pinnedDate} />
+
+      <div style={{ fontSize: 12, color: TEXT_MUTED, margin: "12px 0 2px" }}>Registered as a share of the total stack</div>
+      <ResponsiveContainer width="100%" height={170}>
+        <ComposedChart data={chartRows} margin={{ top: 4, right: 20, left: 12, bottom: 4 }}
+          onClick={(state) => { if (state?.activeLabel && onPin) onPin(state.activeLabel); }}>
+          <CartesianGrid strokeDasharray="3 3" stroke="#2a2f3a" />
+          <XAxis dataKey="date" tickFormatter={fmt_year_month} ticks={xTicks(chartRows, 10)} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+          <YAxis domain={pctAxis.domain} ticks={pctAxis.ticks} tickFormatter={(v) => `${v.toFixed(0)}%`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+          <Tooltip content={<ReclassificationTooltipContent rows={chartRows} />} />
+          {pinnedDateSnapped && <ReferenceLine x={pinnedDateSnapped} stroke="#e0a84c" strokeDasharray="3 3" />}
+          <Line type="monotone" dataKey="registered_pct" stroke={STOCK_REG_COLOR} strokeWidth={clickedPct ? 4 : 2.5} dot={false} connectNulls={false} isAnimationActive={false} />
+        </ComposedChart>
+      </ResponsiveContainer>
+      <ClickLegend items={[PCT_LEGEND]} clicked={clickedPct ? "registered_pct" : null} onClick={(k) => setClickedPct(!!k)} rows={chartRows} pinnedDate={pinnedDate} />
       {pinnedDateSnapped && (
         <div style={{ marginTop: 4 }}>
           <ReclassificationTooltipContent active label={pinnedDateSnapped} rows={rows} />
