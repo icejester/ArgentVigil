@@ -1,0 +1,318 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  AreaChart, Area, ComposedChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, Legend,
+} from "recharts";
+import { apiFetch } from "./api_client";
+import { xTicks, filterBySFWindow } from "./date_utils";
+import { TEXT_MUTED, TEXT_SUBTLE } from "./palette";
+import {
+  fmtOz, fmtSignedOz, fmtPct, vaultLabel, isEnhancedVariant, Eli5, Caption, WindowSelector, RowTooltipContent, HATCH_BG,
+  STOCK_REG_COLOR, STOCK_ELIG_COLOR, FLOW_IN_COLOR, FLOW_OUT_COLOR, FLOW_RELABEL_COLOR,
+} from "./stock_flow_shared";
+
+// Stock & Flow Story #3: the vault dossier — a dedicated screen for one
+// depository company (same drill-in idea as Money Management's bank screen).
+// CME reports inventory per depository COMPANY, never per facility; the page
+// says so wherever it matters.
+
+const CONFIDENCE = {
+  documented: { color: FLOW_IN_COLOR, text: "documented" },
+  reported: { color: FLOW_RELABEL_COLOR, text: "reported" },
+  unverified: { color: FLOW_OUT_COLOR, text: "UNVERIFIED — lore, not fact" },
+};
+
+function osmEmbedUrl(lat, lon) {
+  const dx = 0.03, dy = 0.018;
+  return `https://www.openstreetmap.org/export/embed.html?bbox=${lon - dx},${lat - dy},${lon + dx},${lat + dy}&layer=mapnik&marker=${lat},${lon}`;
+}
+const osmLink = (lat, lon) => `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=13/${lat}/${lon}`;
+
+function Section({ title, children }) {
+  return (
+    <div style={{ marginTop: 18 }}>
+      <div style={{ fontWeight: 600, color: "#c8d0de", marginBottom: 6 }}>{title}</div>
+      {children}
+    </div>
+  );
+}
+
+function SourceList({ sources }) {
+  if (!sources?.length) return null;
+  return (
+    <div style={{ fontSize: 11, color: TEXT_SUBTLE }}>
+      Sources:{" "}
+      {sources.map((s, i) => (
+        <span key={i}>
+          {i > 0 && " · "}
+          {/^https?:/.test(s) ? <a href={s} target="_blank" rel="noreferrer noopener" style={{ color: TEXT_MUTED }}>{s.replace(/^https?:\/\/(www\.)?/, "").slice(0, 60)}</a> : s}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function LogTable({ rows, multiVariant }) {
+  const [key, setKey] = useState("report_date");
+  const [dir, setDir] = useState(-1);
+  const cols = [
+    ["report_date", "Report"], ["activity_date", "Activity"],
+    ...(multiVariant ? [["depository", "Account"]] : []),
+    ["total_received", "Received"], ["total_withdrawn", "Withdrawn"],
+    ["reg_adjustment", "Reg adj."], ["elig_adjustment", "Elig adj."], ["movement", "Type"],
+  ];
+  const sorted = useMemo(() => {
+    const out = [...rows];
+    out.sort((a, b) => {
+      const x = a[key], y = b[key];
+      if (x == null && y == null) return 0;
+      if (x == null) return 1;           // NULLs always last
+      if (y == null) return -1;
+      return (x < y ? -1 : x > y ? 1 : 0) * dir;
+    });
+    return out;
+  }, [rows, key, dir]);
+  const click = (k) => { if (k === key) setDir(-dir); else { setKey(k); setDir(-1); } };
+  return (
+    <div className="comex-table-wrap comex-table-wrap--capped">
+      <table className="comex-table comex-table--zebra">
+        <thead>
+          <tr>{cols.map(([k, label]) => (
+            <th key={k} onClick={() => click(k)} style={{ cursor: "pointer" }}>{label}{key === k ? (dir < 0 ? " ▼" : " ▲") : ""}</th>
+          ))}</tr>
+        </thead>
+        <tbody>
+          {sorted.map((r) => (
+            <tr key={`${r.report_date}|${r.depository}`}>
+              <td>{r.report_date}</td>
+              <td>{r.activity_date ?? "—"}</td>
+              {multiVariant && <td>{isEnhancedVariant(r.depository) ? "Enhanced delivery" : "Standard"}</td>}
+              <td>{fmtOz(r.total_received)}</td>
+              <td>{fmtOz(r.total_withdrawn)}</td>
+              <td>{fmtSignedOz(r.reg_adjustment)}</td>
+              <td>{fmtSignedOz(r.elig_adjustment)}</td>
+              <td>
+                {r.movement ?? "—"}
+                {r.reconciles === false && <span style={{ color: FLOW_RELABEL_COLOR }} title="Line items don't reconcile"> ⚠ unreconciled</span>}
+                {r.reconciles == null && r.movement != null && <span style={{ color: TEXT_SUBTLE }} title="Some line items missing"> (partial)</span>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export default function VaultDossier({ metal, depository, onBack }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [window_, setWindow] = useState("6M");
+
+  useEffect(() => {
+    let alive = true;
+    setData(null);
+    setError(null);
+    apiFetch(`/api/depositories/db/dossier?metal=${metal}&depository=${encodeURIComponent(depository)}`)
+      .then(async (r) => {
+        if (r.status === 404) throw new Error("This depository isn't in the reference table yet.");
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
+      .then((j) => alive && setData(j.data))
+      .catch((e) => alive && setError(e.message));
+    return () => { alive = false; };
+  }, [metal, depository]);
+
+  // Stock history: one row per date, variants (standard + enhanced delivery) summed.
+  const stock = useMemo(() => {
+    const byDate = {};
+    for (const r of data?.stock_history || []) {
+      const d = (byDate[r.date] ||= { date: r.date, registered: 0, eligible: 0 });
+      d.registered += r.registered || 0;
+      d.eligible += r.eligible || 0;
+    }
+    return filterBySFWindow(Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date)), window_);
+  }, [data, window_]);
+
+  // Flow history per report date, summed across variants. Withdrawals plot
+  // downward; relabel is its own outlined series (signed: below zero = registered → eligible).
+  const flow = useMemo(() => {
+    const byDate = {};
+    for (const r of data?.flow_history || []) {
+      const d = (byDate[r.report_date] ||= { date: r.report_date, received: 0, withdrawn: 0, relabel: 0, known: false });
+      if (r.total_received != null) { d.received += r.total_received; d.known = true; }
+      if (r.total_withdrawn != null) d.withdrawn -= r.total_withdrawn;
+      if (r.reg_adjustment != null) d.relabel += r.reg_adjustment;
+    }
+    return filterBySFWindow(Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date)), window_);
+  }, [data, window_]);
+
+  if (error) return <div><button className="comex-range-btn" onClick={onBack}>← Back</button><div className="comex-error">{error}</div></div>;
+  if (!data) return <div className="comex-loading">Loading dossier…</div>;
+
+  const { depository: dep, facilities, today, events } = data;
+  const multiVariant = (today?.variants?.length || 0) > 1;
+  const latestFlowDate = data.flow_history.length ? data.flow_history[data.flow_history.length - 1].report_date : null;
+  const todaysFlow = data.flow_history.filter((r) => r.report_date === latestFlowDate);
+  const todayPhysical = todaysFlow.reduce((s, r) => s + ((r.physical_net_oz) ?? 0), 0);
+  const todayRelabel = todaysFlow.reduce((s, r) => s + (r.reg_adjustment ?? 0), 0);
+
+  const stockFields = [
+    { key: "registered", label: "Registered", color: STOCK_REG_COLOR },
+    { key: "eligible", label: "Eligible", color: STOCK_ELIG_COLOR },
+  ];
+  const flowFields = [
+    { key: "received", label: "Received", color: FLOW_IN_COLOR },
+    { key: "withdrawn", label: "Withdrawn", color: FLOW_OUT_COLOR, fmt: (v) => fmtOz(v == null ? null : Math.abs(v)) },
+    { key: "relabel", label: "Relabel (negative = registered → eligible)", color: FLOW_RELABEL_COLOR, fmt: fmtSignedOz },
+  ];
+
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 8 }}>
+        <button className="comex-range-btn" onClick={onBack}>← Back to vaults</button>
+        <span style={{ color: TEXT_SUBTLE, fontSize: 12 }}>COMEX — {metal === "XAU" ? "Gold" : "Silver"} › {dep.display_name}</span>
+      </div>
+
+      {/* 1. Identity */}
+      <div style={{ fontSize: 20, fontWeight: 700, color: "#c8d0de" }}>{dep.display_name}</div>
+      <div style={{ color: TEXT_MUTED, fontSize: 13, marginTop: 4 }}>
+        <div>Listed by CME as: <code>{dep.depository_name}</code></div>
+        <div>Operator: {dep.operator ?? "—"}</div>
+        <div>
+          Parent: {dep.parent_company ?? "not captured"}
+          {dep.parent_company && dep.parent_confidence && <span style={{ color: TEXT_SUBTLE }}> ({dep.parent_confidence})</span>}
+        </div>
+        <div>Approved for: {dep.metals_approved ? dep.metals_approved.join(", ") : "not captured"}</div>
+        {dep.approval_notes && <div style={{ color: TEXT_SUBTLE }}>{dep.approval_notes}</div>}
+      </div>
+
+      {/* 2. Location + 3. Imagery */}
+      <Section title="Location">
+        <Caption>{data.inventory_scope_note}</Caption>
+        {facilities.length === 0 && <Caption>No facility location captured for this depository.</Caption>}
+        <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
+          {facilities.map((f) => (
+            <div key={f.id} style={{ width: 340, maxWidth: "100%" }}>
+              {f.lat != null && f.lon != null && (
+                <iframe title={`Map: ${f.city}`} src={osmEmbedUrl(f.lat, f.lon)} loading="lazy"
+                  style={{ width: "100%", height: 200, border: "1px solid #2e3547" }} />
+              )}
+              <div style={{ fontSize: 12, color: TEXT_MUTED, marginTop: 4 }}>
+                {[f.address, f.city, f.state].filter(Boolean).join(", ")}
+              </div>
+              <div style={{ fontSize: 11, color: TEXT_SUBTLE }}>
+                {f.coord_precision === "city" && "Pin is a city-level centroid, not the street address. "}
+                Address source: {f.address_source} ({f.address_confidence}).
+                {f.note && <> {f.note}</>}
+                {f.lat != null && <> <a href={osmLink(f.lat, f.lon)} target="_blank" rel="noreferrer noopener" style={{ color: TEXT_MUTED }}>Open map ↗</a></>}
+              </div>
+              {f.image_url && (
+                <div style={{ marginTop: 6 }}>
+                  <img src={f.image_url} alt={`${dep.display_name}, ${f.city}`} style={{ maxWidth: "100%" }} />
+                  <div style={{ fontSize: 10, color: TEXT_SUBTLE }}>{f.image_attribution} · {f.image_license}</div>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+        <div style={{ fontSize: 10, color: TEXT_SUBTLE, marginTop: 4 }}>Map © OpenStreetMap contributors.</div>
+      </Section>
+
+      {/* 4. Today */}
+      <Section title="Today">
+        {!today ? <Caption>No inventory persisted for this depository in {metal === "XAU" ? "gold" : "silver"}.</Caption> : (
+          <div>
+            <div style={{ color: TEXT_MUTED, fontSize: 13 }}>
+              {today.date} · {fmtOz(today.total)} total · {fmtPct((today.share_of_comex_total ?? null) == null ? null : today.share_of_comex_total * 100, 1)} of COMEX · rank {today.rank} of {today.of}
+            </div>
+            <div style={{ display: "flex", height: 16, background: "#1a1f2b", marginTop: 6, maxWidth: 520 }}>
+              <div style={{ width: `${today.total ? (today.registered / today.total) * 100 : 0}%`, background: STOCK_REG_COLOR }} />
+              <div style={{ width: `${today.total ? (today.eligible / today.total) * 100 : 0}%`, background: STOCK_ELIG_COLOR }} />
+            </div>
+            <div style={{ fontSize: 12, color: TEXT_SUBTLE }}>Registered {fmtOz(today.registered)} · Eligible {fmtOz(today.eligible)}</div>
+            {multiVariant && today.variants.map((v) => (
+              <div key={v.depository} style={{ fontSize: 11, color: TEXT_SUBTLE }}>
+                {isEnhancedVariant(v.depository) ? "Enhanced delivery" : "Standard"}: {fmtOz(v.total)} (reg {fmtOz(v.registered)}, elig {fmtOz(v.eligible)})
+              </div>
+            ))}
+            {latestFlowDate && (
+              <div style={{ fontSize: 12, marginTop: 6 }}>
+                Movement in report {latestFlowDate}:{" "}
+                <span style={{ color: todayPhysical >= 0 ? FLOW_IN_COLOR : FLOW_OUT_COLOR }}>{fmtSignedOz(todayPhysical)} physical</span>
+                {" · "}
+                <span style={{ color: FLOW_RELABEL_COLOR }}>{todayRelabel === 0 ? "no relabel" : `⇄ ${fmtOz(Math.abs(todayRelabel))} ${todayRelabel < 0 ? "registered → eligible" : "eligible → registered"}`}</span>
+              </div>
+            )}
+          </div>
+        )}
+      </Section>
+
+      <div style={{ marginTop: 18 }}><WindowSelector value={window_} onChange={setWindow} /></div>
+
+      {/* 5. Stock history */}
+      <Section title="Stock history">
+        {stock.length < 2 ? <Caption>Not enough persisted days in this window.</Caption> : (
+          <ResponsiveContainer width="100%" height={240}>
+            <AreaChart data={stock}>
+              <CartesianGrid stroke="#232938" />
+              <XAxis dataKey="date" ticks={xTicks(stock, 8)} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+              <YAxis tickFormatter={(v) => `${(v / 1e6).toFixed(0)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+              <Tooltip content={<RowTooltipContent rows={stock} fields={stockFields} />} />
+              <Area type="monotone" dataKey="registered" stackId="1" stroke={STOCK_REG_COLOR} fill={STOCK_REG_COLOR} fillOpacity={0.6} isAnimationActive={false} />
+              <Area type="monotone" dataKey="eligible" stackId="1" stroke={STOCK_ELIG_COLOR} fill={STOCK_ELIG_COLOR} fillOpacity={0.5} isAnimationActive={false} />
+            </AreaChart>
+          </ResponsiveContainer>
+        )}
+        <Caption>Registered + eligible stacked, in ounces. Accumulates from when AV started persisting per-vault data.</Caption>
+      </Section>
+
+      {/* 6. Flow history */}
+      <Section title="Flow history">
+        {flow.length === 0 ? <Caption>No line items persisted for this vault in this window — they accumulate from the first fetch on.</Caption> : (
+          <ResponsiveContainer width="100%" height={240}>
+            <ComposedChart data={flow} stackOffset="sign">
+              <CartesianGrid stroke="#232938" />
+              <XAxis dataKey="date" ticks={xTicks(flow, 8)} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+              <YAxis tickFormatter={(v) => `${(v / 1e6).toFixed(1)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+              <ReferenceLine y={0} stroke="#5b657b" />
+              <Tooltip content={<RowTooltipContent rows={flow} fields={flowFields} />} />
+              <Bar dataKey="received" stackId="phys" fill={FLOW_IN_COLOR} isAnimationActive={false} />
+              <Bar dataKey="withdrawn" stackId="phys" fill={FLOW_OUT_COLOR} isAnimationActive={false} />
+              <Bar dataKey="relabel" fill={FLOW_RELABEL_COLOR} fillOpacity={0.15} stroke={FLOW_RELABEL_COLOR} isAnimationActive={false} />
+            </ComposedChart>
+          </ResponsiveContainer>
+        )}
+        <div className="comex-legend-list comex-legend-list--horizontal">
+          <span className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: FLOW_IN_COLOR }} />Received (up)</span>
+          <span className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: FLOW_OUT_COLOR }} />Withdrawn (down)</span>
+          <span className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: HATCH_BG(FLOW_RELABEL_COLOR), border: `1px solid ${FLOW_RELABEL_COLOR}` }} />Relabel — outlined, no metal moves</span>
+        </div>
+      </Section>
+
+      {/* 7. Movement log */}
+      <Section title="Movement log">
+        {data.flow_history.length === 0 ? <Caption>No line items yet.</Caption> : <LogTable rows={data.flow_history} multiVariant={multiVariant} />}
+      </Section>
+
+      {/* 8. History / event log */}
+      <Section title="History">
+        {events.length === 0 && <Caption>No hand-maintained history for this vault yet.</Caption>}
+        {events.map((e) => {
+          const c = CONFIDENCE[e.confidence] || CONFIDENCE.unverified;
+          return (
+            <div key={e.id} style={{ borderLeft: `3px ${e.confidence === "unverified" ? "dashed" : "solid"} ${c.color}`, padding: "4px 0 6px 10px", marginBottom: 8 }}>
+              <div style={{ fontSize: 13, color: "#c8d0de" }}>
+                <span style={{ color: TEXT_SUBTLE }}>{e.event_date ?? "date unknown"} </span>{e.title}
+              </div>
+              <div style={{ fontSize: 11, color: c.color }}>{c.text}</div>
+              {e.summary && <div style={{ fontSize: 12, color: TEXT_MUTED }}>{e.summary}</div>}
+              <SourceList sources={e.sources} />
+            </div>
+          );
+        })}
+        <Caption>Hand-maintained from public sources and reviewed {data.reference_reviewed_as_of}. Confidence tags are part of the record: unverified entries are lore, not fact.</Caption>
+      </Section>
+    </div>
+  );
+}

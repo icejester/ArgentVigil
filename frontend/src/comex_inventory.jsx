@@ -18,10 +18,14 @@ import {
 import MarketBalancePanel, { DemandCompositionPanel } from "./market_balance";
 import DeliveryBehaviorPanel from "./delivery_behavior_panel";
 import TradeFlowPanel from "./trade_flow_panel";
+import VaultMovementPanel from "./vault_movement_panel";
+import VaultDossier from "./vault_dossier";
+import SystemFlowPanel from "./system_flow_panel";
+import StockContextPanel from "./stock_context_panel";
 import { VAULT_COLORS, TEXT_MUTED, TEXT_SUBTLE, TEXT_BODY } from "./palette";
 import { FORCE_REFRESH_EVENT } from "./refresh_controls";
 import { apiFetch } from "./api_client";
-import { nearestRowDate, xTicks } from "./date_utils";
+import { nearestRowDate, xTicks, filterBySFWindow } from "./date_utils";
 import ChartStaleness from "./chart_staleness";
 import { usePinnedDate } from "./pinned_date_context";
 
@@ -54,21 +58,6 @@ function delta_str(val) {
 // pair (1M/3M/1Y/5Y/ALL, no Custom) was removed 2026-07-24 once its last
 // caller (RegEligiblePanel) was removed — this is the only selector left.
 const SF_WINDOWS = ["1M", "3M", "6M", "1Y", "ALL"];
-
-function filterBySFWindow(data, window_, customStart, customEnd) {
-  if (!data) return data;
-  if (window_ === "custom") {
-    if (!customStart || !customEnd || customStart > customEnd) return data;
-    return data.filter((r) => r.date >= customStart && r.date <= customEnd);
-  }
-  if (window_ === "ALL") return data;
-  const cutoffs = { "1M": 30, "3M": 90, "6M": 180, "1Y": 365 };
-  const days = cutoffs[window_];
-  if (!days) return data;
-  const cutoff = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
-  return data.filter((r) => r.date >= cutoff);
-}
-
 
 // ── Panel 4: Paper leverage ratio ──────────────────────────────────────────
 // The volume-oi endpoint returns today's snapshot only (no historical series),
@@ -1383,6 +1372,10 @@ export default function ComexInventoryDashboard() {
   // selectors. Client-side filtering of each chart's already-fetched series,
   // same as those two panels — no per-window refetch.
   const [sfWindow, setSfWindow] = useState("1Y");
+  // Vault dossier screen (Stock & Flow Story #3): the depository company being
+  // viewed, or null. The overview below stays mounted but hidden while a
+  // dossier is open, so window/pin/scroll state survive going back.
+  const [dossierVault, setDossierVault] = useState(null);
   const [sfCustomStart, setSfCustomStart] = useState("");
   const [sfCustomEnd, setSfCustomEnd] = useState("");
 
@@ -1529,7 +1522,10 @@ export default function ComexInventoryDashboard() {
           )}
         </div>
       )}
-      <div className="comex-shell">
+      {dossierVault && (
+        <VaultDossier metal={comexMetal} depository={dossierVault} onBack={() => setDossierVault(null)} />
+      )}
+      <div className="comex-shell" style={dossierVault ? { display: "none" } : undefined}>
           {fetchError && (
             <div className="comex-header">
               <div className="comex-error">
@@ -1569,6 +1565,23 @@ export default function ComexInventoryDashboard() {
                 metal={comexMetal}
                 depositoriesHistory={comexMetal === "XAU" ? goldDepositoriesHistory : depositoriesHistory}
                 aggregateHistory={comexMetal === "XAU" ? goldHistory : history}
+                sfWindow={sfWindow}
+                sfCustomStart={sfCustomStart}
+                sfCustomEnd={sfCustomEnd}
+                pinnedDate={pinnedDate}
+                onPin={handlePin}
+              />
+              <details className="collapsible-pane" open>
+                <summary className="collapsible-pane-title">
+                  <ChartStaleness sourceKey={comexMetal === "XAU" ? "comex_gold_depositories" : "comex_silver_depositories"} />
+                  <span>Vault Movement</span>
+                </summary>
+                <div className="collapsible-pane-body">
+                  <VaultMovementPanel metal={comexMetal} onOpenDossier={setDossierVault} />
+                </div>
+              </details>
+              <SystemFlowPanel
+                metal={comexMetal}
                 sfWindow={sfWindow}
                 sfCustomStart={sfCustomStart}
                 sfCustomEnd={sfCustomEnd}
@@ -1673,6 +1686,18 @@ export default function ComexInventoryDashboard() {
             </summary>
             <div className="collapsible-pane-body">
               <GlobalSilverPanel comexHistory={history} shfeHistory={shfeHistory} pslv={pslv} />
+            </div>
+          </details>
+
+          <details className="collapsible-pane">
+            <summary className="collapsible-pane-title"><span>Other Stocks &amp; Rates</span></summary>
+            <div className="collapsible-pane-body">
+              <StockContextPanel
+                sfWindow={sfWindow}
+                sfCustomStart={sfCustomStart}
+                sfCustomEnd={sfCustomEnd}
+                pinnedDate={pinnedDate}
+              />
             </div>
           </details>
 

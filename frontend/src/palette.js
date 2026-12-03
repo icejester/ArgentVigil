@@ -47,3 +47,14 @@ export const MM_PIE_REST_COLOR = "#3d4454";
 export const TEXT_MUTED = "#bac2d2";
 export const TEXT_SUBTLE = "#919bb0";
 export const TEXT_BODY = "#969ca7";
+
+// Stock & Flow (vault movement). Stock split: registered vs eligible. Flow:
+// physical in/out reuse the app's win/loss green/red; a relabel (registered <->
+// eligible, metal stays in the vault) is amber and always drawn OUTLINED/hatched,
+// never solid, so it cannot be mistaken for metal arriving or leaving.
+export const STOCK_REG_COLOR = "#7b9fff";
+export const STOCK_ELIG_COLOR = "#94a3b8";
+export const FLOW_IN_COLOR = "#4caf76";
+export const FLOW_OUT_COLOR = "#e05252";
+export const FLOW_OUT_ELIG_COLOR = "#f08a8a";
+export const FLOW_RELABEL_COLOR = "#c9a227";
