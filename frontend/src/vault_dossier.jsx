@@ -3,10 +3,10 @@ import {
   AreaChart, Area, ComposedChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, Legend,
 } from "recharts";
 import { apiFetch } from "./api_client";
-import { xTicks, filterBySFWindow } from "./date_utils";
+import { xTicks, filterBySFWindow, nearestRowDate } from "./date_utils";
 import { TEXT_MUTED, TEXT_SUBTLE } from "./palette";
 import {
-  fmtOz, fmtSignedOz, fmtPct, vaultLabel, isEnhancedVariant, Eli5, Caption, WindowSelector, RowTooltipContent, HATCH_BG,
+  fmtOz, fmtSignedOz, fmtPct, vaultLabel, isEnhancedVariant, Eli5, Caption, RangeSelector, RowTooltipContent, HATCH_BG,
   STOCK_REG_COLOR, STOCK_ELIG_COLOR, FLOW_IN_COLOR, FLOW_OUT_COLOR, FLOW_RELABEL_COLOR,
 } from "./stock_flow_shared";
 
@@ -51,7 +51,7 @@ function SourceList({ sources }) {
   );
 }
 
-function LogTable({ rows, multiVariant }) {
+function LogTable({ rows, multiVariant, pinnedDate }) {
   const [key, setKey] = useState("report_date");
   const [dir, setDir] = useState(-1);
   const cols = [
@@ -82,7 +82,7 @@ function LogTable({ rows, multiVariant }) {
         </thead>
         <tbody>
           {sorted.map((r) => (
-            <tr key={`${r.report_date}|${r.depository}`}>
+            <tr key={`${r.report_date}|${r.depository}`} style={r.report_date === pinnedDate ? { outline: "1px solid #e0a84c" } : undefined}>
               <td>{r.report_date}</td>
               <td>{r.activity_date ?? "—"}</td>
               {multiVariant && <td>{isEnhancedVariant(r.depository) ? "Enhanced delivery" : "Standard"}</td>}
@@ -104,10 +104,14 @@ function LogTable({ rows, multiVariant }) {
   );
 }
 
-export default function VaultDossier({ metal, depository, onBack }) {
+export default function VaultDossier({
+  metal, depository, onBack,
+  // Shared Stock & Flow range + global pin: the dossier follows whatever the
+  // tab header (or this page's own selector, bound to the same state) is set to.
+  sfWindow, setSfWindow, sfCustomStart, sfCustomEnd, setSfCustomStart, setSfCustomEnd, pinnedDate, onPin,
+}) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
-  const [window_, setWindow] = useState("6M");
 
   useEffect(() => {
     let alive = true;
@@ -132,8 +136,8 @@ export default function VaultDossier({ metal, depository, onBack }) {
       d.registered += r.registered || 0;
       d.eligible += r.eligible || 0;
     }
-    return filterBySFWindow(Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date)), window_);
-  }, [data, window_]);
+    return filterBySFWindow(Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date)), sfWindow, sfCustomStart, sfCustomEnd);
+  }, [data, sfWindow, sfCustomStart, sfCustomEnd]);
 
   // Flow history per report date, summed across variants. Withdrawals plot
   // downward; relabel is its own outlined series (signed: below zero = registered → eligible).
@@ -145,8 +149,8 @@ export default function VaultDossier({ metal, depository, onBack }) {
       if (r.total_withdrawn != null) d.withdrawn -= r.total_withdrawn;
       if (r.reg_adjustment != null) d.relabel += r.reg_adjustment;
     }
-    return filterBySFWindow(Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date)), window_);
-  }, [data, window_]);
+    return filterBySFWindow(Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date)), sfWindow, sfCustomStart, sfCustomEnd);
+  }, [data, sfWindow, sfCustomStart, sfCustomEnd]);
 
   if (error) return <div><button className="comex-range-btn" onClick={onBack}>← Back</button><div className="comex-error">{error}</div></div>;
   if (!data) return <div className="comex-loading">Loading dossier…</div>;
@@ -158,6 +162,8 @@ export default function VaultDossier({ metal, depository, onBack }) {
   const todayPhysical = todaysFlow.reduce((s, r) => s + ((r.physical_net_oz) ?? 0), 0);
   const todayRelabel = todaysFlow.reduce((s, r) => s + (r.reg_adjustment ?? 0), 0);
 
+  const stockPin = nearestRowDate(stock, pinnedDate);
+  const flowPin = nearestRowDate(flow, pinnedDate);
   const stockFields = [
     { key: "registered", label: "Registered", color: STOCK_REG_COLOR },
     { key: "eligible", label: "Eligible", color: STOCK_ELIG_COLOR },
@@ -249,22 +255,28 @@ export default function VaultDossier({ metal, depository, onBack }) {
         )}
       </Section>
 
-      <div style={{ marginTop: 18 }}><WindowSelector value={window_} onChange={setWindow} /></div>
+      <div style={{ marginTop: 18 }}>
+        <RangeSelector value={sfWindow} onChange={setSfWindow} customStart={sfCustomStart} customEnd={sfCustomEnd}
+          onCustomStart={setSfCustomStart} onCustomEnd={setSfCustomEnd} />
+        <Caption>Range and pinned date are shared with the rest of Stock &amp; Flow: change them here or in the tab header. Click a chart to pin a date.</Caption>
+      </div>
 
       {/* 5. Stock history */}
       <Section title="Stock history">
         {stock.length < 2 ? <Caption>Not enough persisted days in this window.</Caption> : (
           <ResponsiveContainer width="100%" height={240}>
-            <AreaChart data={stock}>
+            <AreaChart data={stock} onClick={(st) => st?.activeLabel && onPin?.(st.activeLabel)}>
               <CartesianGrid stroke="#232938" />
               <XAxis dataKey="date" ticks={xTicks(stock, 8)} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
               <YAxis tickFormatter={(v) => `${(v / 1e6).toFixed(0)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+              {stockPin && <ReferenceLine x={stockPin} stroke="#e0a84c" strokeDasharray="3 3" />}
               <Tooltip content={<RowTooltipContent rows={stock} fields={stockFields} />} />
               <Area type="monotone" dataKey="registered" stackId="1" stroke={STOCK_REG_COLOR} fill={STOCK_REG_COLOR} fillOpacity={0.6} isAnimationActive={false} />
               <Area type="monotone" dataKey="eligible" stackId="1" stroke={STOCK_ELIG_COLOR} fill={STOCK_ELIG_COLOR} fillOpacity={0.5} isAnimationActive={false} />
             </AreaChart>
           </ResponsiveContainer>
         )}
+        {stockPin && <div style={{ marginTop: 4 }}><RowTooltipContent active label={stockPin} rows={stock} fields={stockFields} /></div>}
         <Caption>Registered + eligible stacked, in ounces. Accumulates from when AV started persisting per-vault data.</Caption>
       </Section>
 
@@ -272,11 +284,12 @@ export default function VaultDossier({ metal, depository, onBack }) {
       <Section title="Flow history">
         {flow.length === 0 ? <Caption>No line items persisted for this vault in this window — they accumulate from the first fetch on.</Caption> : (
           <ResponsiveContainer width="100%" height={240}>
-            <ComposedChart data={flow} stackOffset="sign">
+            <ComposedChart data={flow} stackOffset="sign" onClick={(st) => st?.activeLabel && onPin?.(st.activeLabel)}>
               <CartesianGrid stroke="#232938" />
               <XAxis dataKey="date" ticks={xTicks(flow, 8)} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
               <YAxis tickFormatter={(v) => `${(v / 1e6).toFixed(1)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
               <ReferenceLine y={0} stroke="#5b657b" />
+              {flowPin && <ReferenceLine x={flowPin} stroke="#e0a84c" strokeDasharray="3 3" />}
               <Tooltip content={<RowTooltipContent rows={flow} fields={flowFields} />} />
               <Bar dataKey="received" stackId="phys" fill={FLOW_IN_COLOR} isAnimationActive={false} />
               <Bar dataKey="withdrawn" stackId="phys" fill={FLOW_OUT_COLOR} isAnimationActive={false} />
@@ -284,6 +297,7 @@ export default function VaultDossier({ metal, depository, onBack }) {
             </ComposedChart>
           </ResponsiveContainer>
         )}
+        {flowPin && <div style={{ marginTop: 4 }}><RowTooltipContent active label={flowPin} rows={flow} fields={flowFields} /></div>}
         <Caption>
           Days before {data.flow_history.find((r) => !r.derived)?.report_date ?? "line items began"} are <b>derived</b> from the
           vault's day-over-day balances: the change in total is exact physical movement; a day where total was flat and
@@ -299,7 +313,7 @@ export default function VaultDossier({ metal, depository, onBack }) {
 
       {/* 7. Movement log */}
       <Section title="Movement log">
-        {data.flow_history.length === 0 ? <Caption>No line items yet.</Caption> : <LogTable rows={data.flow_history} multiVariant={multiVariant} />}
+        {data.flow_history.length === 0 ? <Caption>No line items yet.</Caption> : <LogTable rows={data.flow_history} multiVariant={multiVariant} pinnedDate={pinnedDate} />}
       </Section>
 
       {/* 8. History / event log */}

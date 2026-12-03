@@ -1523,7 +1523,19 @@ export default function ComexInventoryDashboard() {
         </div>
       )}
       {dossierVault && (
-        <VaultDossier metal={comexMetal} depository={dossierVault} onBack={() => setDossierVault(null)} />
+        <VaultDossier
+          metal={comexMetal}
+          depository={dossierVault}
+          onBack={() => setDossierVault(null)}
+          sfWindow={sfWindow}
+          setSfWindow={setSfWindow}
+          sfCustomStart={sfCustomStart}
+          sfCustomEnd={sfCustomEnd}
+          setSfCustomStart={setSfCustomStart}
+          setSfCustomEnd={setSfCustomEnd}
+          pinnedDate={pinnedDate}
+          onPin={handlePin}
+        />
       )}
       <div className="comex-shell" style={dossierVault ? { display: "none" } : undefined}>
           {fetchError && (

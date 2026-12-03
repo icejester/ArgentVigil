@@ -109,5 +109,31 @@ export function WindowSelector({ value, onChange, windows = ["1W", "1M", "3M", "
   );
 }
 
+// Range control with Custom From/To — drives the SHARED Stock & Flow window
+// state (the same one the tab header edits), so every panel follows it.
+export function RangeSelector({ value, onChange, customStart, customEnd, onCustomStart, onCustomEnd, windows = ["1M", "3M", "6M", "1Y", "ALL"] }) {
+  return (
+    <div>
+      <div className="comex-range-selector">
+        {windows.map((w) => (
+          <button key={w} className={`comex-range-btn${value === w ? " comex-range-btn--active" : ""}`} onClick={() => onChange(w)}>{w}</button>
+        ))}
+        <button className={`comex-range-btn${value === "custom" ? " comex-range-btn--active" : ""}`} onClick={() => onChange("custom")}>Custom</button>
+      </div>
+      {value === "custom" && (
+        <div className="comex-range-selector" style={{ marginTop: 6 }}>
+          <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, color: TEXT_MUTED }}>
+            From <input type="date" value={customStart} onChange={(e) => onCustomStart(e.target.value)} max={customEnd || undefined} />
+          </label>
+          <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, color: TEXT_MUTED }}>
+            To <input type="date" value={customEnd} onChange={(e) => onCustomEnd(e.target.value)} min={customStart || undefined} />
+          </label>
+          {customStart && customEnd && customStart > customEnd && <span style={{ fontSize: 11, color: "#e05252" }}>Start must be before end.</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const HATCH_BG = (c) => `repeating-linear-gradient(45deg, ${c}55 0 3px, transparent 3px 6px)`;
 export { FLOW_IN_COLOR, FLOW_OUT_COLOR, FLOW_OUT_ELIG_COLOR, FLOW_RELABEL_COLOR, STOCK_REG_COLOR, STOCK_ELIG_COLOR };
