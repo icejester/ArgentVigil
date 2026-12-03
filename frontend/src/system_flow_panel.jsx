@@ -8,7 +8,7 @@ import ChartStaleness from "./chart_staleness";
 import { nearestRowDate, xTicks, filterBySFWindow } from "./date_utils";
 import { TEXT_MUTED, TEXT_SUBTLE } from "./palette";
 import {
-  fmtOz, fmtSignedOz, Caption, RowTooltipContent,
+  fmtOz, fmtSignedOz, Caption, RowTooltipContent, ClickLegend, seriesOpacity,
   STOCK_REG_COLOR, STOCK_ELIG_COLOR, FLOW_IN_COLOR, FLOW_OUT_COLOR, FLOW_OUT_ELIG_COLOR, FLOW_RELABEL_COLOR,
 } from "./stock_flow_shared";
 
@@ -18,7 +18,8 @@ import {
 
 const mTick = (v) => `${(v / 1e6).toFixed(1)}M`;
 
-function SeriesChart({ title, data, height = 190, pinnedDate, onPin, fields, children, empty }) {
+function SeriesChart({ title, data, height = 190, pinnedDate, onPin, fields, items, children, empty }) {
+  const [clicked, setClicked] = useState(null);
   const pinSnapped = nearestRowDate(data, pinnedDate);
   return (
     <div style={{ marginTop: 12 }}>
@@ -33,9 +34,10 @@ function SeriesChart({ title, data, height = 190, pinnedDate, onPin, fields, chi
               <ReferenceLine y={0} stroke="#5b657b" />
               {pinSnapped && <ReferenceLine x={pinSnapped} stroke="#e0a84c" strokeDasharray="3 3" />}
               <Tooltip content={<RowTooltipContent rows={data} fields={fields} />} />
-              {children}
+              {children(clicked)}
             </ComposedChart>
           </ResponsiveContainer>
+          <ClickLegend items={items} clicked={clicked} onClick={setClicked} rows={data} pinnedDate={pinnedDate} />
           {pinSnapped && (
             <div style={{ marginTop: 4 }}>
               <RowTooltipContent active label={pinSnapped} rows={data} fields={fields} />
@@ -51,6 +53,7 @@ function DeliveryMonthSection({ metal }) {
   const [months, setMonths] = useState(null);
   const [selected, setSelected] = useState(null);
   const [error, setError] = useState(null);
+  const [clicked, setClicked] = useState(null);
 
   useEffect(() => {
     let alive = true;
@@ -72,6 +75,11 @@ function DeliveryMonthSection({ metal }) {
     { key: "cumulative_stopped_oz", label: "Cumulative stopped (notices × contract size)", color: FLOW_RELABEL_COLOR },
     { key: "registered_oz", label: "Registered", color: STOCK_REG_COLOR },
     { key: "eligible_oz", label: "Eligible (headroom)", color: STOCK_ELIG_COLOR },
+  ];
+  const monthItems = [
+    { key: "cumulative_stopped_oz", label: "Cumulative stopped", color: FLOW_RELABEL_COLOR, eli5: "Running total of delivery notices stopped this month, in ounces (contracts × contract size)." },
+    { key: "registered_oz", label: "Registered", color: STOCK_REG_COLOR, eli5: "COMEX-wide registered inventory on each day, from the aggregate inventory series." },
+    { key: "eligible_oz", label: "Eligible (headroom)", color: STOCK_ELIG_COLOR, eli5: "COMEX-wide eligible inventory — metal that could be warranted. Shown as context, not a prediction." },
   ];
   const th = { textAlign: "right" };
   return (
@@ -113,16 +121,12 @@ function DeliveryMonthSection({ metal }) {
           <XAxis dataKey="date" tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
           <YAxis tickFormatter={(v) => `${(v / 1e6).toFixed(0)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
           <Tooltip content={<RowTooltipContent rows={chartData} fields={fields} />} />
-          <Line dataKey="cumulative_stopped_oz" stroke={FLOW_RELABEL_COLOR} dot={false} strokeWidth={2} isAnimationActive={false} />
-          <Line dataKey="registered_oz" stroke={STOCK_REG_COLOR} dot={false} strokeWidth={2} isAnimationActive={false} />
-          <Line dataKey="eligible_oz" stroke={STOCK_ELIG_COLOR} dot={false} strokeWidth={2} isAnimationActive={false} />
+          <Line dataKey="cumulative_stopped_oz" stroke={FLOW_RELABEL_COLOR} dot={false} strokeWidth={clicked === "cumulative_stopped_oz" ? 4 : 2} strokeOpacity={seriesOpacity(clicked, "cumulative_stopped_oz")} isAnimationActive={false} />
+          <Line dataKey="registered_oz" stroke={STOCK_REG_COLOR} dot={false} strokeWidth={clicked === "registered_oz" ? 4 : 2} strokeOpacity={seriesOpacity(clicked, "registered_oz")} isAnimationActive={false} />
+          <Line dataKey="eligible_oz" stroke={STOCK_ELIG_COLOR} dot={false} strokeWidth={clicked === "eligible_oz" ? 4 : 2} strokeOpacity={seriesOpacity(clicked, "eligible_oz")} isAnimationActive={false} />
         </LineChart>
       </ResponsiveContainer>
-      <div className="comex-legend-list comex-legend-list--horizontal">
-        {fields.map((f) => (
-          <span key={f.key} className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: f.color }} />{f.label}</span>
-        ))}
-      </div>
+      <ClickLegend items={monthItems} clicked={clicked} onClick={setClicked} rows={chartData} />
       <Caption>
         Each series carries its own as-of date: notices from the delivery-notice report, inventory from the COMEX aggregate.
         Click a month above to chart it; the other months are the baseline for "is this month unusual."
@@ -178,6 +182,22 @@ export default function SystemFlowPanel({ metal, sfWindow, sfCustomStart, sfCust
     { key: "stopped_contracts", label: "Stopped (contracts)", color: TEXT_MUTED, fmt: (v) => (v == null ? "—" : v) },
   ];
 
+  const absFmt = (v) => fmtOz(v == null ? null : Math.abs(v));
+  const physItems = [
+    { key: "received_oz", label: "Received", color: FLOW_IN_COLOR, eli5: "Ounces that physically arrived at any COMEX vault that report day." },
+    { key: "neg_withdrawn_reg", label: "Withdrawn (registered side)", color: FLOW_OUT_COLOR, fmt: absFmt, eli5: "Ounces that physically left, taken from the registered (warranted) side. Drawn downward." },
+    { key: "neg_withdrawn_elig", label: "Withdrawn (eligible side)", color: FLOW_OUT_ELIG_COLOR, fmt: absFmt, eli5: "Ounces that physically left, taken from the eligible side. Drawn downward, lighter red." },
+    { key: "net_physical_5d_oz", label: "5-report rolling net", color: "#c8d0de", fmt: fmtSignedOz, eli5: "Received minus withdrawn, summed over the last 5 reports. Appears only once 5 real reports exist; never filled in." },
+    { key: "net_physical_20d_oz", label: "20-report rolling net", color: "#94a3b8", fmt: fmtSignedOz, eli5: "Received minus withdrawn, summed over the last 20 reports. Appears only once 20 real reports exist." },
+  ];
+  const relabelItems = [
+    { key: "neg_reg_to_elig", label: "Registered → eligible", color: FLOW_RELABEL_COLOR, hatch: true, fmt: absFmt, eli5: "Warrants cancelled: metal stays put but stops being deliverable as it stands. Drawn downward, outlined — no metal moves." },
+    { key: "elig_to_reg_oz", label: "Eligible → registered", color: STOCK_REG_COLOR, hatch: true, eli5: "Metal warranted: it becomes deliverable. Drawn upward, outlined — no metal moves." },
+  ];
+  const noticeItems = [
+    { key: "stopped_oz", label: "Stopped (ounces)", color: FLOW_RELABEL_COLOR, eli5: "Delivery notices stopped, converted to ounces (contracts × contract size). Notices are by clearing firm, not vault — nothing here links a notice to a vault." },
+  ];
+
   if (error) return <div className="comex-error">System flow: {error}</div>;
   if (!data) return <div className="comex-loading">Loading system flow…</div>;
 
@@ -195,22 +215,26 @@ export default function SystemFlowPanel({ metal, sfWindow, sfCustomStart, sfCust
             {data.coverage_start && <> Vault line items start {data.coverage_start}.</>}
           </Caption>
           <SeriesChart title="Physical flow — metal that actually entered / left COMEX vaults (rolling lines appear once enough reports exist)"
-            data={flow} pinnedDate={pinnedDate} onPin={onPin} fields={netFields}
+            data={flow} pinnedDate={pinnedDate} onPin={onPin} fields={netFields} items={physItems}
             empty="No vault line items in this window yet.">
-            <Bar dataKey="received_oz" stackId="p" fill={FLOW_IN_COLOR} isAnimationActive={false} />
-            <Bar dataKey="neg_withdrawn_reg" stackId="p" fill={FLOW_OUT_COLOR} isAnimationActive={false} />
-            <Bar dataKey="neg_withdrawn_elig" stackId="p" fill={FLOW_OUT_ELIG_COLOR} isAnimationActive={false} />
-            <Line dataKey="net_physical_5d_oz" stroke="#c8d0de" dot={false} connectNulls={false} isAnimationActive={false} />
-            <Line dataKey="net_physical_20d_oz" stroke="#94a3b8" strokeDasharray="4 3" dot={false} connectNulls={false} isAnimationActive={false} />
+            {(c) => (<>
+              <Bar dataKey="received_oz" stackId="p" fill={FLOW_IN_COLOR} fillOpacity={seriesOpacity(c, "received_oz")} isAnimationActive={false} />
+              <Bar dataKey="neg_withdrawn_reg" stackId="p" fill={FLOW_OUT_COLOR} fillOpacity={seriesOpacity(c, "neg_withdrawn_reg")} isAnimationActive={false} />
+              <Bar dataKey="neg_withdrawn_elig" stackId="p" fill={FLOW_OUT_ELIG_COLOR} fillOpacity={seriesOpacity(c, "neg_withdrawn_elig")} isAnimationActive={false} />
+              <Line dataKey="net_physical_5d_oz" stroke="#c8d0de" strokeWidth={c === "net_physical_5d_oz" ? 4 : 2} strokeOpacity={seriesOpacity(c, "net_physical_5d_oz")} dot={false} connectNulls={false} isAnimationActive={false} />
+              <Line dataKey="net_physical_20d_oz" stroke="#94a3b8" strokeDasharray="4 3" strokeWidth={c === "net_physical_20d_oz" ? 4 : 2} strokeOpacity={seriesOpacity(c, "net_physical_20d_oz")} dot={false} connectNulls={false} isAnimationActive={false} />
+            </>)}
           </SeriesChart>
           <SeriesChart title="Relabels — status changes, no metal moves (outlined)"
-            data={flow} pinnedDate={pinnedDate} onPin={onPin} fields={relabelFields} height={150}>
-            <Bar dataKey="neg_reg_to_elig" fill={FLOW_RELABEL_COLOR} fillOpacity={0.15} stroke={FLOW_RELABEL_COLOR} isAnimationActive={false} />
-            <Bar dataKey="elig_to_reg_oz" fill={STOCK_REG_COLOR} fillOpacity={0.15} stroke={STOCK_REG_COLOR} isAnimationActive={false} />
+            data={flow} pinnedDate={pinnedDate} onPin={onPin} fields={relabelFields} items={relabelItems} height={150}>
+            {(c) => (<>
+              <Bar dataKey="neg_reg_to_elig" fill={FLOW_RELABEL_COLOR} fillOpacity={seriesOpacity(c, "neg_reg_to_elig", 0.15)} strokeOpacity={seriesOpacity(c, "neg_reg_to_elig")} stroke={FLOW_RELABEL_COLOR} isAnimationActive={false} />
+              <Bar dataKey="elig_to_reg_oz" fill={STOCK_REG_COLOR} fillOpacity={seriesOpacity(c, "elig_to_reg_oz", 0.15)} strokeOpacity={seriesOpacity(c, "elig_to_reg_oz")} stroke={STOCK_REG_COLOR} isAnimationActive={false} />
+            </>)}
           </SeriesChart>
           <SeriesChart title="Delivery notices stopped (own dates; ounces = contracts × contract size)"
-            data={notices} pinnedDate={pinnedDate} onPin={onPin} fields={noticeFields} height={150}>
-            <Bar dataKey="stopped_oz" fill={FLOW_RELABEL_COLOR} isAnimationActive={false} />
+            data={notices} pinnedDate={pinnedDate} onPin={onPin} fields={noticeFields} items={noticeItems} height={150}>
+            {(c) => <Bar dataKey="stopped_oz" fill={FLOW_RELABEL_COLOR} fillOpacity={seriesOpacity(c, "stopped_oz")} isAnimationActive={false} />}
           </SeriesChart>
         </div>
       </details>

@@ -6,7 +6,7 @@ import { apiFetch } from "./api_client";
 import { xTicks, filterBySFWindow, nearestRowDate } from "./date_utils";
 import { TEXT_MUTED, TEXT_SUBTLE } from "./palette";
 import {
-  fmtOz, fmtSignedOz, fmtPct, vaultLabel, isEnhancedVariant, Eli5, Caption, RangeSelector, RowTooltipContent, HATCH_BG,
+  fmtOz, fmtSignedOz, fmtPct, vaultLabel, isEnhancedVariant, Eli5, Caption, RangeSelector, RowTooltipContent, HATCH_BG, ClickLegend, seriesOpacity,
   STOCK_REG_COLOR, STOCK_ELIG_COLOR, FLOW_IN_COLOR, FLOW_OUT_COLOR, FLOW_RELABEL_COLOR,
 } from "./stock_flow_shared";
 
@@ -143,6 +143,7 @@ export default function VaultDossier({
   // Flow history per report date, summed across variants. Withdrawals plot
   // downward; relabel is its own outlined series (signed: below zero = registered → eligible).
   const [grain, setGrain] = useState("auto");
+  const [clicked, setClicked] = useState(null);
   const flowDaily = useMemo(() => {
     const byDate = {};
     for (const r of data?.flow_history || []) {
@@ -224,6 +225,13 @@ export default function VaultDossier({
   const todayRelabel = todaysFlow.reduce((s, r) => s + (r.reg_adjustment ?? 0), 0);
 
   const chartPin = nearestRowDate(combined, pinnedDate);
+  const legendItems = [
+    { key: "registered", label: "Registered (left axis, stacked)", color: STOCK_REG_COLOR, eli5: "Warranted metal — deliverable against a COMEX contract. Drawn as the lower band of the stack." },
+    { key: "eligible", label: "Eligible (stacked on top; upper edge = vault total)", color: STOCK_ELIG_COLOR, eli5: "Stored in this vault but not warranted. Stacked on registered, so the top edge of the two bands is the vault's total." },
+    { key: "received", label: "Received (right axis)", color: FLOW_IN_COLOR, eli5: "Ounces that physically arrived at the vault. One of only two things that move metal." },
+    { key: "withdrawn", label: "Withdrawn", color: FLOW_OUT_COLOR, fmt: (v) => fmtOz(v == null ? null : Math.abs(v)), eli5: "Ounces that physically left the vault. Drawn downward on the flow axis." },
+    { key: "relabel", label: "Relabel — outlined, no metal moves", color: FLOW_RELABEL_COLOR, hatch: true, fmt: fmtSignedOz, eli5: "A status change between registered and eligible (a warrant cancelled or metal warranted). No metal moves; negative = registered → eligible." },
+  ];
   const chartFields = [
     { key: "total", label: "Total", color: "#e6e9f0" },
     { key: "registered", label: "Registered", color: STOCK_REG_COLOR },
@@ -342,25 +350,20 @@ export default function VaultDossier({
               <XAxis dataKey="date" ticks={xTicks(combined, 10)} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
               <YAxis yAxisId="stock" domain={scale.stock} allowDataOverflow tickFormatter={(v) => `${(v / 1e6).toFixed(scale.dec)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
               <YAxis yAxisId="flow" orientation="right" domain={scale.flow} allowDataOverflow ticks={scale.flowTicks} tickFormatter={(v) => `${(v / 1e6).toFixed(scale.dec)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+              <YAxis yAxisId="relabel" hide domain={scale.flow} allowDataOverflow />
               <ReferenceLine yAxisId="flow" y={0} stroke="#5b657b" />
               {chartPin && <ReferenceLine yAxisId="stock" x={chartPin} stroke="#e0a84c" strokeDasharray="3 3" />}
               <Tooltip content={<RowTooltipContent rows={combined} fields={chartFields} />} />
-              <Area yAxisId="stock" type="monotone" dataKey="registered" stackId="s" stroke={STOCK_REG_COLOR} strokeWidth={2.5} fill={STOCK_REG_COLOR} fillOpacity={0.35} connectNulls isAnimationActive={false} />
-              <Area yAxisId="stock" type="monotone" dataKey="eligible" stackId="s" stroke={STOCK_ELIG_COLOR} strokeWidth={2.5} fill={STOCK_ELIG_COLOR} fillOpacity={0.25} connectNulls isAnimationActive={false} />
-              <Bar yAxisId="flow" dataKey="received" stackId="phys" fill={FLOW_IN_COLOR} isAnimationActive={false} />
-              <Bar yAxisId="flow" dataKey="withdrawn" stackId="phys" fill={FLOW_OUT_COLOR} isAnimationActive={false} />
-              <Bar yAxisId="flow" dataKey="relabel" fill={FLOW_RELABEL_COLOR} fillOpacity={0.15} stroke={FLOW_RELABEL_COLOR} isAnimationActive={false} />
+              <Area yAxisId="stock" type="monotone" dataKey="registered" stackId="s" stroke={STOCK_REG_COLOR} strokeWidth={clicked === "registered" ? 4 : 2.5} strokeOpacity={seriesOpacity(clicked, "registered")} fill={STOCK_REG_COLOR} fillOpacity={seriesOpacity(clicked, "registered", 0.35)} connectNulls isAnimationActive={false} />
+              <Area yAxisId="stock" type="monotone" dataKey="eligible" stackId="s" stroke={STOCK_ELIG_COLOR} strokeWidth={clicked === "eligible" ? 4 : 2.5} strokeOpacity={seriesOpacity(clicked, "eligible")} fill={STOCK_ELIG_COLOR} fillOpacity={seriesOpacity(clicked, "eligible", 0.25)} connectNulls isAnimationActive={false} />
+              <Bar yAxisId="flow" dataKey="received" stackId="phys" fill={FLOW_IN_COLOR} fillOpacity={seriesOpacity(clicked, "received")} isAnimationActive={false} />
+              <Bar yAxisId="flow" dataKey="withdrawn" stackId="phys" fill={FLOW_OUT_COLOR} fillOpacity={seriesOpacity(clicked, "withdrawn")} isAnimationActive={false} />
+              <Bar yAxisId="relabel" dataKey="relabel" fill={FLOW_RELABEL_COLOR} fillOpacity={seriesOpacity(clicked, "relabel", 0.15)} strokeOpacity={seriesOpacity(clicked, "relabel")} stroke={FLOW_RELABEL_COLOR} isAnimationActive={false} />
             </ComposedChart>
           </ResponsiveContainer>
         )}
         {chartPin && <div style={{ marginTop: 4 }}><RowTooltipContent active label={chartPin} rows={combined} fields={chartFields} /></div>}
-        <div className="comex-legend-list comex-legend-list--horizontal">
-          <span className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: STOCK_REG_COLOR }} />Registered (left axis, stacked)</span>
-          <span className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: STOCK_ELIG_COLOR }} />Eligible (stacked on top: the upper edge is the vault total)</span>
-          <span className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: FLOW_IN_COLOR }} />Received (right axis)</span>
-          <span className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: FLOW_OUT_COLOR }} />Withdrawn</span>
-          <span className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: HATCH_BG(FLOW_RELABEL_COLOR), border: `1px solid ${FLOW_RELABEL_COLOR}` }} />Relabel — outlined, no metal moves</span>
-        </div>
+        <ClickLegend items={legendItems} clicked={clicked} onClick={setClicked} rows={combined} pinnedDate={pinnedDate} />
         <Caption>
           Stock in ounces on the left axis (zoomed to the data); flow on its own right axis. Days before {data.flow_history.find((r) => !r.derived)?.report_date ?? "line items began"} are <b>derived</b> from the
           vault's day-over-day balances: the change in total is exact physical movement; a day where total was flat and

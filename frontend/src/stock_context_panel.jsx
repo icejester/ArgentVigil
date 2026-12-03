@@ -4,7 +4,7 @@ import { apiFetch } from "./api_client";
 import ChartStaleness from "./chart_staleness";
 import { nearestRowDate, xTicks, filterBySFWindow } from "./date_utils";
 import { TEXT_MUTED } from "./palette";
-import { fmtOz, fmtPct, Caption, RowTooltipContent, WindowSelector, FLOW_RELABEL_COLOR, STOCK_REG_COLOR, STOCK_ELIG_COLOR, FLOW_IN_COLOR } from "./stock_flow_shared";
+import { fmtOz, fmtPct, Caption, RowTooltipContent, WindowSelector, ClickLegend, seriesOpacity, FLOW_RELABEL_COLOR, STOCK_REG_COLOR, STOCK_ELIG_COLOR, FLOW_IN_COLOR } from "./stock_flow_shared";
 
 // Stock & Flow Stories #5 (SLV), #6 (implied lease rate), #7 (LBMA London
 // vaults). Each is its own stock/series with its own as-of date and lag —
@@ -25,8 +25,10 @@ function useGet(path) {
 }
 
 function SimpleLine({ rows, lines, fields, pinnedDate, yFmt, height = 220 }) {
+  const [clicked, setClicked] = useState(null);
   const snapped = nearestRowDate(rows, pinnedDate);
   return (
+    <div>
     <ResponsiveContainer width="100%" height={height}>
       <LineChart data={rows}>
         <CartesianGrid stroke="#232938" />
@@ -34,9 +36,11 @@ function SimpleLine({ rows, lines, fields, pinnedDate, yFmt, height = 220 }) {
         <YAxis tickFormatter={yFmt} domain={["auto", "auto"]} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
         {snapped && <ReferenceLine x={snapped} stroke="#e0a84c" strokeDasharray="3 3" />}
         <Tooltip content={<RowTooltipContent rows={rows} fields={fields} />} />
-        {lines.map((l) => <Line key={l.key} dataKey={l.key} stroke={l.color} dot={rows.length < 40} strokeWidth={2} connectNulls={false} isAnimationActive={false} />)}
+        {lines.map((l) => <Line key={l.key} dataKey={l.key} stroke={l.color} dot={rows.length < 40} strokeWidth={clicked === l.key ? 4 : 2} strokeOpacity={seriesOpacity(clicked, l.key)} connectNulls={false} isAnimationActive={false} />)}
       </LineChart>
     </ResponsiveContainer>
+    <ClickLegend items={lines.map((l) => ({ ...l, fmt: fields.find((f) => f.key === l.key)?.fmt }))} clicked={clicked} onClick={setClicked} rows={rows} pinnedDate={pinnedDate} />
+    </div>
   );
 }
 
@@ -49,7 +53,7 @@ function SlvSection({ sfWindow, sfCustomStart, sfCustomEnd, pinnedDate }) {
   return (
     <div>
       {rows.length < 2 ? <Caption>Only {rows.length} day(s) persisted so far — ounces in trust accumulate from the first fetch (the page has no history).</Caption>
-        : <SimpleLine rows={rows} lines={[{ key: "ounces", color: STOCK_REG_COLOR }]} fields={fields} pinnedDate={pinnedDate} yFmt={(v) => `${(v / 1e6).toFixed(0)}M`} />}
+        : <SimpleLine rows={rows} lines={[{ key: "ounces", color: STOCK_REG_COLOR, label: "Ounces in trust", eli5: "Silver held by the iShares Silver Trust, from the product page. Shown beside COMEX stocks, never added to them." }]} fields={fields} pinnedDate={pinnedDate} yFmt={(v) => `${(v / 1e6).toFixed(0)}M`} />}
       {data.length > 0 && <Caption>Latest {data[data.length - 1].as_of_date}: {fmtOz(data[data.length - 1].ounces)} in the iShares Silver Trust.</Caption>}
       <Caption>Shown beside COMEX stocks, never added to them: SLV metal sits partly in COMEX-approved New York vaults, so a sum would count some of it twice. iShares' figure is trade-date based and can differ slightly from later accounting figures. Silver only (PSLV is in Global Context above).</Caption>
     </div>
@@ -69,7 +73,7 @@ function LbmaSection({ metal, pinnedDate }) {
     <div>
       <WindowSelector value={window_} onChange={setWindow} windows={["1Y", "ALL"]} />
       {rows.length === 0 ? <Caption>No LBMA vault data yet.</Caption>
-        : <SimpleLine rows={rows} lines={[{ key, color: STOCK_ELIG_COLOR }]} fields={fields} pinnedDate={pinnedDate && pinnedDate.slice(0, 7)} yFmt={(v) => `${(v / 1e6).toFixed(0)}M`} />}
+        : <SimpleLine rows={rows} lines={[{ key, color: STOCK_ELIG_COLOR, label: `${metal === "XAU" ? "Gold" : "Silver"} in London vaults`, eli5: "Monthly aggregate of metal held in London vaults (LBMA). Published weeks after month end — its own as-of date, not simultaneous with COMEX figures." }]} fields={fields} pinnedDate={pinnedDate && pinnedDate.slice(0, 7)} yFmt={(v) => `${(v / 1e6).toFixed(0)}M`} />}
       {last && <Caption>Latest month: {last.month} — {fmtOz(last[key])}. Monthly, aggregate for all London vaults, published weeks after month end: its own as-of date, never implied simultaneous with the daily COMEX figures.</Caption>}
     </div>
   );
@@ -88,10 +92,7 @@ function LeaseSection({ metal, sfWindow, sfCustomStart, sfCustomEnd, pinnedDate 
   return (
     <div>
       {rows.length === 0 ? <Caption>No curve-spread days in this window.</Caption>
-        : <SimpleLine rows={rows} lines={[{ key: "carry_annualized_pct", color: FLOW_RELABEL_COLOR }, { key: "sofr_pct", color: STOCK_REG_COLOR }, { key: "implied_lease_pct", color: FLOW_IN_COLOR }]} fields={fields} pinnedDate={pinnedDate} yFmt={(v) => `${v.toFixed(1)}%`} />}
-      <div className="comex-legend-list comex-legend-list--horizontal">
-        {fields.map((f) => <span key={f.key} className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: f.color }} />{f.label}</span>)}
-      </div>
+        : <SimpleLine rows={rows} lines={[{ key: "carry_annualized_pct", color: FLOW_RELABEL_COLOR, label: "Annualized carry (front → next)", eli5: "The curve-spread between the front and next delivery months, annualized.", fmt: fmtPct }, { key: "sofr_pct", color: STOCK_REG_COLOR, label: "SOFR", eli5: "Secured overnight financing rate, the latest print on or before each day (none if older than 7 days).", fmt: fmtPct }, { key: "implied_lease_pct", color: FLOW_IN_COLOR, label: "Implied lease", eli5: "SOFR minus annualized carry. A derived estimate, not an official LBMA lease rate; negative when carry exceeds SOFR.", fmt: fmtPct }]} fields={fields} pinnedDate={pinnedDate} yFmt={(v) => `${v.toFixed(1)}%`} />}
       <Caption><b>Formula:</b> {data.formula}. A derived estimate from AV's own front/next curve spread and SOFR — not an official LBMA lease rate, and a negative reading is simply what the formula returns when annualized carry exceeds SOFR. A day with a missing price or a SOFR print more than 7 days old has no reading.</Caption>
     </div>
   );

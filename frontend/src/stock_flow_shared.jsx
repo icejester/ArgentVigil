@@ -137,3 +137,42 @@ export function RangeSelector({ value, onChange, customStart, customEnd, onCusto
 
 export const HATCH_BG = (c) => `repeating-linear-gradient(45deg, ${c}55 0 3px, transparent 3px 6px)`;
 export { FLOW_IN_COLOR, FLOW_OUT_COLOR, FLOW_OUT_ELIG_COLOR, FLOW_RELABEL_COLOR, STOCK_REG_COLOR, STOCK_ELIG_COLOR };
+
+// UI_STANDARDS legend: click a row -> that series is highlighted on the chart
+// (caller dims the rest via `seriesOpacity`), its explanation opens below, and a
+// readout of its value (pinned date if set, else latest real reading) surfaces.
+// items: [{ key, label, color, hatch?, eli5, fmt? }] — key = the chart's dataKey.
+export function seriesOpacity(clicked, key, base = 1) {
+  return clicked && clicked !== key ? base * 0.25 : base;
+}
+
+export function ClickLegend({ items, clicked, onClick, rows, pinnedDate }) {
+  const item = items.find((i) => i.key === clicked);
+  let readout = null;
+  if (item && rows?.length) {
+    const pin = pinnedDate ? [...rows].reverse().find((r) => r.date <= pinnedDate) : null;
+    const row = pin || [...rows].reverse().find((r) => r[item.key] != null) || rows[rows.length - 1];
+    readout = (
+      <div style={{ marginTop: 6 }}>
+        <RowTooltipContent active label={row.date} rows={rows} fields={[{ key: item.key, label: item.label, color: item.color, fmt: item.fmt }]} />
+      </div>
+    );
+  }
+  return (
+    <div>
+      <div className="comex-legend-list comex-legend-list--horizontal">
+        {items.map((l) => (
+          <button key={l.key} className="legend-btn-row" onClick={() => onClick(clicked === l.key ? null : l.key)}
+            style={{ background: "none", border: "none", cursor: "pointer", padding: 0 }}>
+            <span className="comex-legend-item" style={{ opacity: seriesOpacity(clicked, l.key) }}>
+              <span className="comex-legend-swatch" style={l.hatch ? { background: HATCH_BG(l.color), border: `1px solid ${l.color}` } : { background: l.color }} />
+              {l.label}
+            </span>
+          </button>
+        ))}
+      </div>
+      {item && <Eli5 text={item.eli5} />}
+      {readout}
+    </div>
+  );
+}
