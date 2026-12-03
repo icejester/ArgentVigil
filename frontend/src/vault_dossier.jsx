@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  LineChart, Line, ComposedChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, Legend,
+  Area, ComposedChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, Legend,
 } from "recharts";
 import { apiFetch } from "./api_client";
 import { xTicks, filterBySFWindow, nearestRowDate } from "./date_utils";
@@ -181,18 +181,19 @@ export default function VaultDossier({
   const todayPhysical = todaysFlow.reduce((s, r) => s + ((r.physical_net_oz) ?? 0), 0);
   const todayRelabel = todaysFlow.reduce((s, r) => s + (r.reg_adjustment ?? 0), 0);
 
-  const stockPin = nearestRowDate(stock, pinnedDate);
-  const flowPin = nearestRowDate(flow, pinnedDate);
-  const stockFields = [
+  const combined = useMemo(() => {
+    const m = {};
+    for (const r of stock) m[r.date] = { ...r };
+    for (const r of flow) m[r.date] = { ...(m[r.date] || { date: r.date }), received: r.received, withdrawn: r.withdrawn, relabel: r.relabel };
+    return Object.values(m).sort((a, b) => a.date.localeCompare(b.date));
+  }, [stock, flow]);
+  const chartPin = nearestRowDate(combined, pinnedDate);
+  const chartFields = [
     { key: "total", label: "Total", color: "#e6e9f0" },
     { key: "registered", label: "Registered", color: STOCK_REG_COLOR },
     { key: "eligible", label: "Eligible", color: STOCK_ELIG_COLOR },
-  ];
-  const flowFields = [
     { key: "received", label: "Received", color: FLOW_IN_COLOR },
     { key: "withdrawn", label: "Withdrawn", color: FLOW_OUT_COLOR, fmt: (v) => fmtOz(v == null ? null : Math.abs(v)) },
-    { key: "net", label: "Net physical", color: "#e6e9f0", fmt: fmtSignedOz },
-    { key: "cumulative", label: "Cumulative net physical", color: "#e6e9f0", fmt: fmtSignedOz },
     { key: "relabel", label: "Relabel (negative = registered → eligible)", color: FLOW_RELABEL_COLOR, fmt: fmtSignedOz },
   ];
 
@@ -203,6 +204,8 @@ export default function VaultDossier({
         <span style={{ color: TEXT_SUBTLE, fontSize: 12 }}>COMEX — {metal === "XAU" ? "Gold" : "Silver"} › {dep.display_name}</span>
       </div>
 
+      <div style={{ display: "flex", gap: 24, flexWrap: "wrap", alignItems: "flex-start" }}>
+        <div style={{ flex: "1 1 380px", minWidth: 0 }}>
       {/* 1. Identity */}
       <div style={{ fontSize: 20, fontWeight: 700, color: "#c8d0de" }}>{dep.display_name}</div>
       <div style={{ color: TEXT_MUTED, fontSize: 13, marginTop: 4 }}>
@@ -216,6 +219,37 @@ export default function VaultDossier({
         {dep.approval_notes && <div style={{ color: TEXT_SUBTLE }}>{dep.approval_notes}</div>}
       </div>
 
+      {/* 4. Today */}
+      <Section title="Today">
+        {!today ? <Caption>No inventory persisted for this depository in {metal === "XAU" ? "gold" : "silver"}.</Caption> : (
+          <div>
+            <div style={{ color: TEXT_MUTED, fontSize: 13 }}>
+              {today.date} · {fmtOz(today.total)} total · {fmtPct((today.share_of_comex_total ?? null) == null ? null : today.share_of_comex_total * 100, 1)} of COMEX · rank {today.rank} of {today.of}
+            </div>
+            <div style={{ display: "flex", height: 16, background: "#1a1f2b", marginTop: 6, maxWidth: 520 }}>
+              <div style={{ width: `${today.total ? (today.registered / today.total) * 100 : 0}%`, background: STOCK_REG_COLOR }} />
+              <div style={{ width: `${today.total ? (today.eligible / today.total) * 100 : 0}%`, background: STOCK_ELIG_COLOR }} />
+            </div>
+            <div style={{ fontSize: 12, color: TEXT_SUBTLE }}>Registered {fmtOz(today.registered)} · Eligible {fmtOz(today.eligible)}</div>
+            {multiVariant && today.variants.map((v) => (
+              <div key={v.depository} style={{ fontSize: 11, color: TEXT_SUBTLE }}>
+                {isEnhancedVariant(v.depository) ? "Enhanced delivery" : "Standard"}: {fmtOz(v.total)} (reg {fmtOz(v.registered)}, elig {fmtOz(v.eligible)})
+              </div>
+            ))}
+            {latestFlowDate && (
+              <div style={{ fontSize: 12, marginTop: 6 }}>
+                Movement in report {latestFlowDate}:{" "}
+                <span style={{ color: todayPhysical >= 0 ? FLOW_IN_COLOR : FLOW_OUT_COLOR }}>{fmtSignedOz(todayPhysical)} physical</span>
+                {" · "}
+                <span style={{ color: FLOW_RELABEL_COLOR }}>{todayRelabel === 0 ? "no relabel" : `⇄ ${fmtOz(Math.abs(todayRelabel))} ${todayRelabel < 0 ? "registered → eligible" : "eligible → registered"}`}</span>
+              </div>
+            )}
+          </div>
+        )}
+      </Section>
+
+        </div>
+        <div style={{ flex: "1 1 380px", minWidth: 0 }}>
       {/* 2. Location + 3. Imagery */}
       <Section title="Location">
         <Caption>{data.inventory_scope_note}</Caption>
@@ -248,34 +282,8 @@ export default function VaultDossier({
         <div style={{ fontSize: 10, color: TEXT_SUBTLE, marginTop: 4 }}>Map © OpenStreetMap contributors.</div>
       </Section>
 
-      {/* 4. Today */}
-      <Section title="Today">
-        {!today ? <Caption>No inventory persisted for this depository in {metal === "XAU" ? "gold" : "silver"}.</Caption> : (
-          <div>
-            <div style={{ color: TEXT_MUTED, fontSize: 13 }}>
-              {today.date} · {fmtOz(today.total)} total · {fmtPct((today.share_of_comex_total ?? null) == null ? null : today.share_of_comex_total * 100, 1)} of COMEX · rank {today.rank} of {today.of}
-            </div>
-            <div style={{ display: "flex", height: 16, background: "#1a1f2b", marginTop: 6, maxWidth: 520 }}>
-              <div style={{ width: `${today.total ? (today.registered / today.total) * 100 : 0}%`, background: STOCK_REG_COLOR }} />
-              <div style={{ width: `${today.total ? (today.eligible / today.total) * 100 : 0}%`, background: STOCK_ELIG_COLOR }} />
-            </div>
-            <div style={{ fontSize: 12, color: TEXT_SUBTLE }}>Registered {fmtOz(today.registered)} · Eligible {fmtOz(today.eligible)}</div>
-            {multiVariant && today.variants.map((v) => (
-              <div key={v.depository} style={{ fontSize: 11, color: TEXT_SUBTLE }}>
-                {isEnhancedVariant(v.depository) ? "Enhanced delivery" : "Standard"}: {fmtOz(v.total)} (reg {fmtOz(v.registered)}, elig {fmtOz(v.eligible)})
-              </div>
-            ))}
-            {latestFlowDate && (
-              <div style={{ fontSize: 12, marginTop: 6 }}>
-                Movement in report {latestFlowDate}:{" "}
-                <span style={{ color: todayPhysical >= 0 ? FLOW_IN_COLOR : FLOW_OUT_COLOR }}>{fmtSignedOz(todayPhysical)} physical</span>
-                {" · "}
-                <span style={{ color: FLOW_RELABEL_COLOR }}>{todayRelabel === 0 ? "no relabel" : `⇄ ${fmtOz(Math.abs(todayRelabel))} ${todayRelabel < 0 ? "registered → eligible" : "eligible → registered"}`}</span>
-              </div>
-            )}
-          </div>
-        )}
-      </Section>
+        </div>
+      </div>
 
       <div style={{ marginTop: 18 }}>
         <RangeSelector value={sfWindow} onChange={setSfWindow} customStart={sfCustomStart} customEnd={sfCustomEnd}
@@ -283,84 +291,57 @@ export default function VaultDossier({
         <Caption>Range and pinned date are shared with the rest of Stock &amp; Flow: change them here or in the tab header. Click a chart to pin a date.</Caption>
       </div>
 
-      {/* 5. Stock history */}
-      <Section title="Stock history">
-        {stock.length < 2 ? <Caption>Not enough persisted days in this window.</Caption> : (
-          <ResponsiveContainer width="100%" height={280}>
-            <LineChart data={stock} onClick={(st) => st?.activeLabel && onPin?.(st.activeLabel)}>
-              <CartesianGrid stroke="#232938" />
-              <XAxis dataKey="date" ticks={xTicks(stock, 8)} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
-              <YAxis domain={["auto", "auto"]} tickFormatter={(v) => `${(v / 1e6).toFixed(1)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
-              {stockPin && <ReferenceLine x={stockPin} stroke="#e0a84c" strokeDasharray="3 3" />}
-              <Tooltip content={<RowTooltipContent rows={stock} fields={stockFields} />} />
-              <Line type="monotone" dataKey="total" stroke="#e6e9f0" strokeWidth={3.5} dot={false} isAnimationActive={false} />
-              <Line type="monotone" dataKey="registered" stroke={STOCK_REG_COLOR} strokeWidth={2.5} dot={false} isAnimationActive={false} />
-              <Line type="monotone" dataKey="eligible" stroke={STOCK_ELIG_COLOR} strokeWidth={2.5} dot={false} isAnimationActive={false} />
-            </LineChart>
-          </ResponsiveContainer>
-        )}
-        {stockPin && <div style={{ marginTop: 4 }}><RowTooltipContent active label={stockPin} rows={stock} fields={stockFields} /></div>}
-        <Caption>Total (white) = registered + eligible, in ounces; the axis zooms to the data so movement is visible. Accumulates from when AV started persisting per-vault data.</Caption>
-      </Section>
-
-      {/* 6. Flow history */}
-      <Section title="Flow history">
+      {/* 5+6. Combined stock + flow chart */}
+      <Section title="Stock and flow">
         <div className="comex-range-selector" style={{ marginBottom: 6 }}>
           {[["auto", "Auto"], ["day", "Daily"], ["week", "Weekly"]].map(([k, l]) => (
             <button key={k} className={`comex-range-btn${grain === k ? " active" : ""}`} onClick={() => setGrain(k)}>{l}</button>
           ))}
           <span style={{ color: TEXT_SUBTLE, fontSize: 12, marginLeft: 8 }}>{weekly ? "bars = weeks (Mon start)" : "bars = report days"}</span>
         </div>
-        {flow.length === 0 ? <Caption>No line items persisted for this vault in this window — they accumulate from the first fetch on.</Caption> : (
-          <ResponsiveContainer width="100%" height={240}>
-            <ComposedChart data={flow} stackOffset="sign" barCategoryGap="12%" onClick={(st) => st?.activeLabel && onPin?.(st.activeLabel)}>
+        {combined.length < 2 ? <Caption>Not enough persisted days in this window.</Caption> : (
+          <ResponsiveContainer width="100%" height={420}>
+            <ComposedChart data={combined} stackOffset="sign" barCategoryGap="12%" onClick={(st) => st?.activeLabel && onPin?.(st.activeLabel)}>
               <CartesianGrid stroke="#232938" />
-              <XAxis dataKey="date" ticks={xTicks(flow, 8)} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
-              <YAxis tickFormatter={(v) => `${(v / 1e6).toFixed(1)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
-              <ReferenceLine y={0} stroke="#5b657b" />
-              {flowPin && <ReferenceLine x={flowPin} stroke="#e0a84c" strokeDasharray="3 3" />}
-              <Tooltip content={<RowTooltipContent rows={flow} fields={flowFields} />} />
-              <Bar dataKey="received" stackId="phys" fill={FLOW_IN_COLOR} isAnimationActive={false} />
-              <Bar dataKey="withdrawn" stackId="phys" fill={FLOW_OUT_COLOR} isAnimationActive={false} />
-              <Bar dataKey="relabel" fill={FLOW_RELABEL_COLOR} fillOpacity={0.15} stroke={FLOW_RELABEL_COLOR} isAnimationActive={false} />
+              <XAxis dataKey="date" ticks={xTicks(combined, 10)} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+              <YAxis yAxisId="stock" domain={["auto", "auto"]} tickFormatter={(v) => `${(v / 1e6).toFixed(1)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+              <YAxis yAxisId="flow" orientation="right" tickFormatter={(v) => `${(v / 1e6).toFixed(1)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+              <ReferenceLine yAxisId="flow" y={0} stroke="#5b657b" />
+              {chartPin && <ReferenceLine yAxisId="stock" x={chartPin} stroke="#e0a84c" strokeDasharray="3 3" />}
+              <Tooltip content={<RowTooltipContent rows={combined} fields={chartFields} />} />
+              <Area yAxisId="stock" type="monotone" dataKey="registered" stackId="s" stroke={STOCK_REG_COLOR} strokeWidth={2.5} fill={STOCK_REG_COLOR} fillOpacity={0.35} connectNulls isAnimationActive={false} />
+              <Area yAxisId="stock" type="monotone" dataKey="eligible" stackId="s" stroke={STOCK_ELIG_COLOR} strokeWidth={2.5} fill={STOCK_ELIG_COLOR} fillOpacity={0.25} connectNulls isAnimationActive={false} />
+              <Bar yAxisId="flow" dataKey="received" stackId="phys" fill={FLOW_IN_COLOR} isAnimationActive={false} />
+              <Bar yAxisId="flow" dataKey="withdrawn" stackId="phys" fill={FLOW_OUT_COLOR} isAnimationActive={false} />
+              <Bar yAxisId="flow" dataKey="relabel" fill={FLOW_RELABEL_COLOR} fillOpacity={0.15} stroke={FLOW_RELABEL_COLOR} isAnimationActive={false} />
             </ComposedChart>
           </ResponsiveContainer>
         )}
-        {flowPin && <div style={{ marginTop: 4 }}><RowTooltipContent active label={flowPin} rows={flow} fields={flowFields} /></div>}
-        {flow.length > 1 && (
-          <>
-            <div style={{ color: TEXT_SUBTLE, fontSize: 12, margin: "10px 0 2px" }}>Cumulative net physical flow over the range (received − withdrawn)</div>
-            <ResponsiveContainer width="100%" height={180}>
-              <LineChart data={flow} onClick={(st) => st?.activeLabel && onPin?.(st.activeLabel)}>
-                <CartesianGrid stroke="#232938" />
-                <XAxis dataKey="date" ticks={xTicks(flow, 8)} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
-                <YAxis domain={["auto", "auto"]} tickFormatter={(v) => `${(v / 1e6).toFixed(1)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
-                <ReferenceLine y={0} stroke="#5b657b" />
-                {flowPin && <ReferenceLine x={flowPin} stroke="#e0a84c" strokeDasharray="3 3" />}
-                <Tooltip content={<RowTooltipContent rows={flow} fields={flowFields} />} />
-                <Line type="stepAfter" dataKey="cumulative" stroke="#e6e9f0" strokeWidth={3} dot={false} isAnimationActive={false} />
-              </LineChart>
-            </ResponsiveContainer>
-          </>
-        )}
+        {chartPin && <div style={{ marginTop: 4 }}><RowTooltipContent active label={chartPin} rows={combined} fields={chartFields} /></div>}
+        <div className="comex-legend-list comex-legend-list--horizontal">
+          <span className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: STOCK_REG_COLOR }} />Registered (left axis, stacked)</span>
+          <span className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: STOCK_ELIG_COLOR }} />Eligible (stacked on top: the upper edge is the vault total)</span>
+          <span className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: FLOW_IN_COLOR }} />Received (right axis)</span>
+          <span className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: FLOW_OUT_COLOR }} />Withdrawn</span>
+          <span className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: HATCH_BG(FLOW_RELABEL_COLOR), border: `1px solid ${FLOW_RELABEL_COLOR}` }} />Relabel — outlined, no metal moves</span>
+        </div>
         <Caption>
-          Days before {data.flow_history.find((r) => !r.derived)?.report_date ?? "line items began"} are <b>derived</b> from the
+          Stock in ounces on the left axis (zoomed to the data); flow on its own right axis. Days before {data.flow_history.find((r) => !r.derived)?.report_date ?? "line items began"} are <b>derived</b> from the
           vault's day-over-day balances: the change in total is exact physical movement; a day where total was flat and
           registered moved is a relabel; a day where both moved is ambiguous (physical exact, relabel unknown and
           not charted). Dates on older rows are the day AV stored them, so a day can be off by one.
         </Caption>
-        <div className="comex-legend-list comex-legend-list--horizontal">
-          <span className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: FLOW_IN_COLOR }} />Received (up)</span>
-          <span className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: FLOW_OUT_COLOR }} />Withdrawn (down)</span>
-          <span className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: HATCH_BG(FLOW_RELABEL_COLOR), border: `1px solid ${FLOW_RELABEL_COLOR}` }} />Relabel — outlined, no metal moves</span>
-        </div>
       </Section>
 
+      <div style={{ display: "flex", gap: 24, flexWrap: "wrap", alignItems: "flex-start" }}>
+        <div style={{ flex: "3 1 560px", minWidth: 0 }}>
       {/* 7. Movement log */}
       <Section title="Movement log">
         {data.flow_history.length === 0 ? <Caption>No line items yet.</Caption> : <LogTable rows={data.flow_history} multiVariant={multiVariant} pinnedDate={pinnedDate} />}
       </Section>
 
+        </div>
+        <div style={{ flex: "2 1 360px", minWidth: 0 }}>
       {/* 8. History / event log */}
       <Section title="History">
         {events.length === 0 && <Caption>No hand-maintained history for this vault yet.</Caption>}
@@ -379,6 +360,8 @@ export default function VaultDossier({
         })}
         <Caption>Hand-maintained from public sources and reviewed {data.reference_reviewed_as_of}. Confidence tags are part of the record: unverified entries are lore, not fact.</Caption>
       </Section>
+        </div>
+      </div>
     </div>
   );
 }
