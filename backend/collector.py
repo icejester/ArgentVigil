@@ -54,6 +54,8 @@ handlers, unaffected by this split.
 """
 
 import asyncio
+import zipfile
+import xml.etree.ElementTree as ET
 import json
 import os
 import signal
@@ -903,6 +905,65 @@ async def _fetch_and_persist_shfe_gold_warehouses() -> list[dict]:
         })
     db.upsert_shfe_gold_warehouse_rows(persisted)
     return enriched
+
+
+def parse_lbma_vault_xlsx(data: bytes) -> list[dict]:
+    """LBMA London Vault Holdings workbook -> [{month, gold_oz, silver_oz}].
+    Stdlib only (an xlsx is a zip of XML) — no new dependency. Layout confirmed
+    2026-12-03: one sheet; column A = 'YYYY-MM' (shared string), B = gold,
+    C = silver, both in thousands of troy oz, newest month first. Rows that
+    don't look like that are skipped; no data rows at all raises."""
+    import io, re
+
+    ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    z = zipfile.ZipFile(io.BytesIO(data))
+    strings = ["".join(t.text or "" for t in si.iter("{%s}t" % ns["m"]))
+               for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", ns)]
+    sheet = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))
+    out = []
+    for row in sheet.iter("{%s}row" % ns["m"]):
+        cells = {}
+        for c in row.findall("m:c", ns):
+            v = c.find("m:v", ns)
+            if v is None:
+                continue
+            col = re.match(r"[A-Z]+", c.get("r")).group(0)
+            cells[col] = strings[int(v.text)] if c.get("t") == "s" else float(v.text)
+        month = cells.get("A")
+        if not (isinstance(month, str) and re.fullmatch(r"\d{4}-\d{2}", month)):
+            continue
+        g, sv = cells.get("B"), cells.get("C")
+        out.append({
+            "month": month,
+            "gold_oz": g * 1000 if isinstance(g, float) else None,
+            "silver_oz": sv * 1000 if isinstance(sv, float) else None,
+        })
+    if not out:
+        raise ValueError("LBMA vault workbook: no month rows found")
+    return out
+
+
+async def _fetch_and_persist_lbma_vault() -> dict:
+    """LBMA London vault holdings (Stock & Flow Story #7): monthly, aggregate,
+    gold + silver. Finds the current workbook link on LBMA's page (the file
+    name embeds the month), downloads it, upserts every month it carries."""
+    import re
+    page = await _client.get("https://www.lbma.org.uk/prices-and-data/london-vault-data",
+                             headers={"User-Agent": "ArgentVigil/1.0 (personal)"},
+                             follow_redirects=True, timeout=30)
+    page.raise_for_status()
+    m = re.search(r'https://cdn\.lbma\.org\.uk/downloads/LBMA-London-Vault-Holdings-Data-[A-Za-z]+-\d{4}\.xlsx', page.text)
+    if not m:
+        raise HTTPException(502, "LBMA vault page: workbook link not found")
+    await asyncio.sleep(3)
+    f = await _client.get(m.group(0), headers={"User-Agent": "ArgentVigil/1.0 (personal)"}, timeout=30)
+    f.raise_for_status()
+    try:
+        rows = parse_lbma_vault_xlsx(f.content)
+    except (ValueError, KeyError, zipfile.BadZipFile, ET.ParseError) as e:
+        raise HTTPException(502, f"LBMA vault workbook unreadable: {e}")
+    db.upsert_lbma_vault_rows(rows)
+    return {"months": len(rows), "latest": max(r["month"] for r in rows), "file": m.group(0)}
 
 
 def parse_slv_page(html: str) -> dict:
@@ -3323,6 +3384,16 @@ def register_sources() -> None:
         tables=["futures_margin_requirements"],
         cadence=CadenceSpec(trigger="manual_only", fire_at_startup=True),
         rate_limit=RateLimitSpec(kind="undocumented", note="No upstream request at all: reads seed_data/futures_margins.json, which ships with the code. cmegroup.com refuses automated requests (403) and its terms prohibit them, so each margin change is transcribed by hand."),
+    ))
+    # Stock & Flow Story #7: LBMA London vault holdings, monthly. The file is
+    # tiny (~24KB) and the page ~280KB; a weekly check is gentle and catches a
+    # new month within days of publication.
+    sources.register(SourceDefinition(
+        key="lbma_vault", label="LBMA London Vault Holdings (monthly)",
+        affinity_group="exchange_market", fetch_fn=_fetch_and_persist_lbma_vault,
+        tables=["lbma_vault_holdings"],
+        cadence=CadenceSpec(trigger="interval", interval_seconds=604800, fire_at_startup=True, enabled_flag="slow_enabled"),
+        rate_limit=RateLimitSpec(kind="undocumented", note="Two requests per weekly check (LBMA page, then the workbook), 3s apart; User-Agent sent. No key."),
     ))
     # Stock & Flow Story #3: hand-maintained vault reference + event log.
     sources.register(SourceDefinition(

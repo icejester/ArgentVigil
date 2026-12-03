@@ -420,6 +420,13 @@ async def shfe_gold_db_warehouses_history():
 
 
 
+@api_router.get("/lbma-vault/db")
+async def lbma_vault_db():
+    """LBMA London vault holdings, monthly, troy oz. Aggregate only; its own
+    as-of month, never implied simultaneous with daily COMEX data."""
+    return {"success": True, "data": db.get_lbma_vault_history()}
+
+
 @api_router.get("/slv/db")
 async def slv_db(since: str | None = Query(None)):
     """SLV ounces in trust, one row per iShares as-of date. Kept separate from

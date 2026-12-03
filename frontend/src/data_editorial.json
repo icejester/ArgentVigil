@@ -2065,5 +2065,37 @@
         ]
       }
     ]
+  },
+  {
+    "key": "lbma_vault",
+    "label": "LBMA London Vault Holdings",
+    "origin": "LBMA's London Vault Holdings workbook (lbma.org.uk/prices-and-data/london-vault-data). Monthly, aggregate, gold and silver, reported by LBMA in thousands of troy oz (AV converts to oz). The file name embeds the latest month, so each check finds the current link on the page first. Published with a lag of weeks; each figure carries its own month and is never implied simultaneous with daily COMEX data.",
+    "sourceKeys": [
+      "lbma_vault"
+    ],
+    "curl": "curl -sL -A \"ArgentVigil/1.0 (personal)\" https://www.lbma.org.uk/prices-and-data/london-vault-data -o lbma_page.html\n# then the workbook link on that page:\n# https://cdn.lbma.org.uk/downloads/LBMA-London-Vault-Holdings-Data-<Month>-<YYYY>.xlsx",
+    "tables": [
+      {
+        "name": "lbma_vault_holdings",
+        "fields": [
+          [
+            "month",
+            "PK — 'YYYY-MM' month end as LBMA labels it"
+          ],
+          [
+            "gold_oz",
+            "Troy oz held in London vaults (file reports thousands)"
+          ],
+          [
+            "silver_oz",
+            "Troy oz held in London vaults (file reports thousands)"
+          ],
+          [
+            "fetched_at",
+            "When AV last wrote this row; LBMA can restate a month"
+          ]
+        ]
+      }
+    ]
   }
 ]

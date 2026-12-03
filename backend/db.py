@@ -180,6 +180,13 @@ CREATE TABLE IF NOT EXISTS shfe_gold_warehouse (
     PRIMARY KEY (date, warehouse)
 );
 
+CREATE TABLE IF NOT EXISTS lbma_vault_holdings (
+    month TEXT PRIMARY KEY,        -- 'YYYY-MM' (month end), as the LBMA file labels it
+    gold_oz REAL,                  -- troy oz (file reports thousands of oz; converted at parse)
+    silver_oz REAL,
+    fetched_at TEXT DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS slv_snapshot (
     as_of_date TEXT PRIMARY KEY,   -- the page's own "as of" date (trade-date basis), never the fetch day
     ounces REAL,
@@ -2423,6 +2430,24 @@ def upsert_pslv_row(row: dict):
                VALUES (:date, :total_oz, :nav_per_unit, :total_nav, :units)""",
             row,
         )
+
+
+def upsert_lbma_vault_rows(rows: list[dict]):
+    """Upsert: LBMA can restate a published month."""
+    with get_conn() as conn:
+        conn.executemany(
+            """INSERT INTO lbma_vault_holdings (month, gold_oz, silver_oz)
+               VALUES (:month, :gold_oz, :silver_oz)
+               ON CONFLICT(month) DO UPDATE SET gold_oz=excluded.gold_oz,
+                 silver_oz=excluded.silver_oz, fetched_at=datetime('now')""",
+            rows,
+        )
+
+
+def get_lbma_vault_history() -> list[dict]:
+    with get_conn() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT month, gold_oz, silver_oz FROM lbma_vault_holdings ORDER BY month").fetchall()]
 
 
 def upsert_slv_row(row: dict):
