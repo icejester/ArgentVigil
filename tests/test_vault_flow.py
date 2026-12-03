@@ -85,3 +85,54 @@ async def test_route(client, tmp_db):
     assert r.status_code == 200
     assert r.json()["data"][0]["movement"] == "mixed"
     assert (await client.get("/api/v1/vault-flow/db?metal=XPT")).status_code == 400
+
+
+def _seed_flow(metal, date, adj_reg, wd_elig=0.0, rec=0.0):
+    raw = _raw(date=date)
+    raw["flows"]["registered"].update(adjustment=adj_reg)
+    raw["flows"]["eligible"].update(withdrawn=wd_elig, adjustment=-adj_reg)
+    raw["flows"]["total"].update(withdrawn=wd_elig, received=rec)
+    db.upsert_vault_flow_rows(collector._vault_flow_rows(metal, [raw]))
+
+
+def test_system_flow_sums_and_rolling_windows(tmp_db):
+    for i in range(1, 6):
+        _seed_flow("XAG", f"2026-12-0{i}", adj_reg=-100.0 if i % 2 else 50.0, wd_elig=10.0)
+    db.upsert_delivery_rows([{"date": "2026-12-02", "type": "ytd", "daily_issued": 3, "daily_stopped": 3}])
+    from backend import vault_flow as vf
+    out = vf.compute_system_flow("XAG")
+    assert len(out["vault_flow"]) == 5
+    d = out["vault_flow"][0]
+    assert d["reg_to_elig_oz"] == 100.0 and d["withdrawn_oz"] == 10.0
+    assert out["vault_flow"][1]["elig_to_reg_oz"] == 50.0
+    assert out["vault_flow"][3]["net_physical_5d_oz"] is None   # <5 real days: not a 5-day sum
+    assert out["vault_flow"][4]["net_physical_5d_oz"] == -50.0
+    assert out["delivery_stopped"] == [{"date": "2026-12-02", "stopped_contracts": 3, "stopped_oz": 15000}]
+
+
+def test_delivery_month_pressure_null_conversions_before_coverage(tmp_db):
+    db.upsert_delivery_rows([
+        {"date": "2026-11-10", "type": "ytd", "daily_issued": 2, "daily_stopped": 2},
+        {"date": "2026-12-01", "type": "ytd", "daily_issued": 4, "daily_stopped": 4},
+        {"date": "2026-12-02", "type": "ytd", "daily_issued": 6, "daily_stopped": 6},
+    ])
+    db.upsert_aggregate_rows([
+        {"date": "2026-11-30", "total": 10.0, "registered": 6.0, "eligible": 4.0, "reg_eligible_ratio": 1.5},
+        {"date": "2026-12-02", "total": 10.0, "registered": 5.0, "eligible": 5.0, "reg_eligible_ratio": 1.0},
+    ])
+    _seed_flow("XAG", "2026-12-02", adj_reg=70.0)
+    from backend import vault_flow as vf
+    res = vf.compute_delivery_month_pressure("XAG")
+    nov, dec = res["months"]
+    assert nov["elig_to_reg_conversions_oz"] is None and not nov["conversions_coverage_complete"]
+    assert dec["cumulative_stopped_oz"] == 50_000
+    assert dec["registered_at_month_start_oz"] == 6.0
+    assert dec["registered_latest_oz"] == 5.0 and dec["eligible_latest_oz"] == 5.0
+    assert dec["conversions_coverage_complete"] is False   # flow starts 12-02, after month start
+    assert dec["elig_to_reg_conversions_oz"] is None
+
+
+async def test_system_routes(client, tmp_db):
+    assert (await client.get("/api/v1/vault-flow/db/system?metal=XAU")).status_code == 200
+    assert (await client.get("/api/v1/vault-flow/db/delivery-month?metal=XAG")).json()["data"]["months"] == []
+    assert (await client.get("/api/v1/vault-flow/db/system?metal=bad")).status_code == 400

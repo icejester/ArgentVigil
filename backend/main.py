@@ -193,6 +193,25 @@ async def vault_flow_db(
     return {"success": True, "data": rows}
 
 
+@api_router.get("/vault-flow/db/system")
+async def vault_flow_system_db(metal: str = Query("XAG"), since: str | None = Query(None)):
+    """COMEX-wide physical flow + delivery-notice series, kept separate (each
+    with its own dates) — Stock & Flow Story #4."""
+    metal = metal.upper()
+    if metal not in ("XAG", "XAU"):
+        raise HTTPException(400, "metal must be XAG or XAU")
+    return {"success": True, "data": vault_flow.compute_system_flow(metal, since=since)}
+
+
+@api_router.get("/vault-flow/db/delivery-month")
+async def vault_flow_delivery_month_db(metal: str = Query("XAG"), months: int = Query(4, ge=1, le=12)):
+    """Delivery-month pressure, descriptive only — Stock & Flow Story #8."""
+    metal = metal.upper()
+    if metal not in ("XAG", "XAU"):
+        raise HTTPException(400, "metal must be XAG or XAU")
+    return {"success": True, "data": vault_flow.compute_delivery_month_pressure(metal, months=months)}
+
+
 @api_router.get("/silver/db/leverage")
 async def silver_db_leverage():
     row = db.get_latest_leverage("XAG")

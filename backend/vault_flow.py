@@ -90,3 +90,152 @@ def _sum(row: dict, *keys):
 
 def classify_rows(rows: list[dict]) -> list[dict]:
     return [classify_row(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Story #4 — system-level flow (aggregate over depositories, per report date)
+# Story #8 — delivery-month pressure (descriptive only; no score, no threshold)
+# ---------------------------------------------------------------------------
+from . import db  # noqa: E402  (kept below the pure helpers so they import stdlib-free in tests)
+from .units import GOLD_CONTRACT_OZ, SILVER_CONTRACT_OZ  # noqa: E402
+
+_CONTRACT_OZ = {"XAG": SILVER_CONTRACT_OZ, "XAU": GOLD_CONTRACT_OZ}
+
+
+def _nz(v) -> float:
+    return v if isinstance(v, (int, float)) else 0.0
+
+
+def _delivery_rows(metal: str) -> list[dict]:
+    # delivery_notices is fetched as type=ytd (see CLAUDE.md, Tab: Inventory)
+    return db.get_gold_delivery_history("ytd") if metal == "XAU" else db.get_delivery_history("ytd")
+
+
+def _aggregate_rows(metal: str) -> list[dict]:
+    return db.get_gold_aggregate_history() if metal == "XAU" else db.get_aggregate_history()
+
+
+def compute_system_flow(metal: str, since: str | None = None) -> dict:
+    """COMEX-wide physical flow per report date, plus the delivery-notice series
+    on its own dates. The three series are returned separately and never
+    merged: each carries its own as-of date, and the display claims no link
+    between a notice and a vault withdrawal.
+
+    A vault-day with unknown (NULL) line items contributes nothing to that
+    day's sums and is counted in `unknown_vaults` so the day isn't read as
+    complete."""
+    rows = db.get_vault_flow(metal, since=since)
+    by_date: dict[str, dict] = {}
+    for r in rows:
+        d = by_date.setdefault(r["report_date"], {
+            "report_date": r["report_date"], "activity_date": r["activity_date"],
+            "received_oz": 0.0, "withdrawn_reg_oz": 0.0, "withdrawn_elig_oz": 0.0,
+            "reg_to_elig_oz": 0.0, "elig_to_reg_oz": 0.0, "unknown_vaults": 0,
+        })
+        if r["total_received"] is None or r["total_withdrawn"] is None or r["reg_adjustment"] is None:
+            d["unknown_vaults"] += 1
+            continue
+        d["received_oz"] += _nz(r["total_received"])
+        d["withdrawn_reg_oz"] += _nz(r["reg_withdrawn"])
+        d["withdrawn_elig_oz"] += _nz(r["elig_withdrawn"])
+        adj = r["reg_adjustment"]
+        if adj < 0:
+            d["reg_to_elig_oz"] += -adj
+        elif adj > 0:
+            d["elig_to_reg_oz"] += adj
+    flow = [by_date[k] for k in sorted(by_date)]
+    for i, d in enumerate(flow):
+        d["withdrawn_oz"] = d["withdrawn_reg_oz"] + d["withdrawn_elig_oz"]
+        d["net_physical_oz"] = d["received_oz"] - d["withdrawn_oz"]
+        for n in (5, 20):
+            window = flow[max(0, i - n + 1): i + 1]
+            # a rolling sum over fewer than n real report dates is not a n-day sum
+            d[f"net_physical_{n}d_oz"] = (
+                sum(w["net_physical_oz"] for w in window) if len(window) == n else None
+            )
+
+    contract_oz = _CONTRACT_OZ[metal]
+    notices = [
+        {
+            "date": n["date"],
+            "stopped_contracts": n["daily_stopped"],
+            "stopped_oz": n["daily_stopped"] * contract_oz if n["daily_stopped"] is not None else None,
+        }
+        for n in _delivery_rows(metal)
+        if not since or n["date"] >= since
+    ]
+    return {
+        "metal": metal,
+        "coverage_start": flow[0]["report_date"] if flow else None,
+        "vault_flow": flow,
+        "delivery_stopped": notices,
+    }
+
+
+def _asof(rows: list[dict], date: str):
+    """Last row on or before `date` (as-of lookup variant) or None."""
+    best = None
+    for r in rows:
+        if r["date"] <= date:
+            best = r
+        else:
+            break
+    return best
+
+
+def compute_delivery_month_pressure(metal: str, months: int = 4) -> dict:
+    """Per calendar month of delivery notices: cumulative ounces stopped vs.
+    registered (month start / now) and eligible headroom, plus elig->reg
+    conversions where vault-flow coverage exists. Descriptive only.
+
+    'Month' is the calendar month of the notice date — an approximation of the
+    delivery month (notices for a month's contract begin at the end of the
+    prior month); documented rather than hidden."""
+    contract_oz = _CONTRACT_OZ[metal]
+    notices = _delivery_rows(metal)
+    agg = _aggregate_rows(metal)
+    flow = db.get_vault_flow(metal)
+    flow_start = min((r["report_date"] for r in flow), default=None)
+
+    conv_by_date: dict[str, float] = {}
+    for r in flow:
+        if r["reg_adjustment"] is not None and r["reg_adjustment"] > 0:
+            conv_by_date[r["report_date"]] = conv_by_date.get(r["report_date"], 0.0) + r["reg_adjustment"]
+
+    month_keys = sorted({n["date"][:7] for n in notices})[-months:]
+    out = []
+    for mk in month_keys:
+        days_n = [n for n in notices if n["date"].startswith(mk) and n["daily_stopped"] is not None]
+        month_first = f"{mk}-01"
+        start_row = _asof(agg, _prev_day(month_first))
+        complete = flow_start is not None and flow_start <= month_first
+        days, cum_n, cum_c = [], 0.0, 0.0
+        for n in days_n:
+            cum_n += n["daily_stopped"] * contract_oz
+            cum_c += conv_by_date.get(n["date"], 0.0)
+            a = _asof(agg, n["date"])
+            days.append({
+                "date": n["date"],
+                "cumulative_stopped_oz": cum_n,
+                "registered_oz": a["registered"] if a else None,
+                "eligible_oz": a["eligible"] if a else None,
+                "cumulative_elig_to_reg_oz": cum_c if complete else None,
+            })
+        out.append({
+            "month": mk,
+            "notice_days": len(days_n),
+            "registered_at_month_start_oz": start_row["registered"] if start_row else None,
+            "registered_latest_oz": days[-1]["registered_oz"] if days else None,
+            "eligible_latest_oz": days[-1]["eligible_oz"] if days else None,
+            "cumulative_stopped_oz": cum_n if days else None,
+            # NULL, not 0, when vault-flow coverage doesn't reach the month's start
+            "elig_to_reg_conversions_oz": cum_c if (days and complete) else None,
+            "conversions_coverage_complete": complete,
+            "days": days,
+        })
+    return {"metal": metal, "vault_flow_coverage_start": flow_start, "months": out}
+
+
+def _prev_day(iso: str) -> str:
+    from datetime import date, timedelta
+    return str(date.fromisoformat(iso) - timedelta(days=1))
