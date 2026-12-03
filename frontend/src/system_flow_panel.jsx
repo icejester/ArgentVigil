@@ -158,7 +158,7 @@ export default function SystemFlowPanel({ metal, sfWindow, sfCustomStart, sfCust
   const flow = useMemo(() => filterBySFWindow(
     (data?.vault_flow || []).map((d) => ({
       ...d, date: d.report_date,
-      neg_withdrawn_reg: -d.withdrawn_reg_oz, neg_withdrawn_elig: -d.withdrawn_elig_oz,
+      neg_withdrawn_reg: -d.withdrawn_reg_oz, neg_withdrawn_elig: -d.withdrawn_elig_oz, neg_withdrawn_unsplit: -(d.withdrawn_unsplit_oz || 0),
       neg_reg_to_elig: -d.reg_to_elig_oz,
     })), sfWindow, sfCustomStart, sfCustomEnd), [data, sfWindow, sfCustomStart, sfCustomEnd]);
   const notices = useMemo(() => filterBySFWindow(
@@ -169,6 +169,7 @@ export default function SystemFlowPanel({ metal, sfWindow, sfCustomStart, sfCust
     { key: "received_oz", label: "Received", color: FLOW_IN_COLOR },
     { key: "withdrawn_reg_oz", label: "Withdrawn (registered side)", color: FLOW_OUT_COLOR },
     { key: "withdrawn_elig_oz", label: "Withdrawn (eligible side)", color: FLOW_OUT_ELIG_COLOR },
+    { key: "withdrawn_unsplit_oz", label: "Withdrawn (side unknown — derived days)", color: FLOW_OUT_COLOR },
     { key: "net_physical_oz", label: "Net physical (received − withdrawn)", color: TEXT_MUTED, fmt: fmtSignedOz },
     { key: "net_physical_5d_oz", label: "5-report rolling net", color: TEXT_MUTED, fmt: fmtSignedOz },
     { key: "net_physical_20d_oz", label: "20-report rolling net", color: TEXT_MUTED, fmt: fmtSignedOz },
@@ -186,6 +187,7 @@ export default function SystemFlowPanel({ metal, sfWindow, sfCustomStart, sfCust
   const physItems = [
     { key: "received_oz", label: "Received", color: FLOW_IN_COLOR, eli5: "Ounces that physically arrived at any COMEX vault that report day." },
     { key: "neg_withdrawn_reg", label: "Withdrawn (registered side)", color: FLOW_OUT_COLOR, fmt: absFmt, eli5: "Ounces that physically left, taken from the registered (warranted) side. Drawn downward." },
+    { key: "neg_withdrawn_unsplit", label: "Withdrawn (side unknown — derived days)", color: "#b84a4a", fmt: absFmt, eli5: "Days before vault line items were stored: the ounces that left are exact (change in each vault's total), but whether they came off the registered or eligible side is not recoverable. Drawn downward." },
     { key: "neg_withdrawn_elig", label: "Withdrawn (eligible side)", color: FLOW_OUT_ELIG_COLOR, fmt: absFmt, eli5: "Ounces that physically left, taken from the eligible side. Drawn downward, lighter red." },
     { key: "net_physical_5d_oz", label: "5-report rolling net", color: "#c8d0de", fmt: fmtSignedOz, eli5: "Received minus withdrawn, summed over the last 5 reports. Appears only once 5 real reports exist; never filled in." },
     { key: "net_physical_20d_oz", label: "20-report rolling net", color: "#94a3b8", fmt: fmtSignedOz, eli5: "Received minus withdrawn, summed over the last 20 reports. Appears only once 20 real reports exist." },
@@ -212,7 +214,7 @@ export default function SystemFlowPanel({ metal, sfWindow, sfCustomStart, sfCust
           <Caption>
             Three separate series, each on its own dates. They tend to run notice → cancellation → withdrawal, but delivery
             notices are by clearing firm, not vault: nothing here says any notice caused any withdrawal.
-            {data.coverage_start && <> Vault line items start {data.coverage_start}.</>}
+            {data.line_items_start && <> Vault line items start {data.line_items_start}; earlier days are <b>derived</b> from each vault's day-over-day totals — physical ounces exact, withdrawal side unknown, and a day where a vault's total and registered both moved is ambiguous (its relabel is not charted). Dates on derived days can be off by one.</>}
           </Caption>
           <SeriesChart title="Physical flow — metal that actually entered / left COMEX vaults (rolling lines appear once enough reports exist)"
             data={flow} pinnedDate={pinnedDate} onPin={onPin} fields={netFields} items={physItems}
@@ -220,6 +222,7 @@ export default function SystemFlowPanel({ metal, sfWindow, sfCustomStart, sfCust
             {(c) => (<>
               <Bar dataKey="received_oz" stackId="p" fill={FLOW_IN_COLOR} fillOpacity={seriesOpacity(c, "received_oz")} isAnimationActive={false} />
               <Bar dataKey="neg_withdrawn_reg" stackId="p" fill={FLOW_OUT_COLOR} fillOpacity={seriesOpacity(c, "neg_withdrawn_reg")} isAnimationActive={false} />
+              <Bar dataKey="neg_withdrawn_unsplit" stackId="p" fill="#b84a4a" fillOpacity={seriesOpacity(c, "neg_withdrawn_unsplit")} isAnimationActive={false} />
               <Bar dataKey="neg_withdrawn_elig" stackId="p" fill={FLOW_OUT_ELIG_COLOR} fillOpacity={seriesOpacity(c, "neg_withdrawn_elig")} isAnimationActive={false} />
               <Line dataKey="net_physical_5d_oz" stroke="#c8d0de" strokeWidth={c === "net_physical_5d_oz" ? 4 : 2} strokeOpacity={seriesOpacity(c, "net_physical_5d_oz")} dot={false} connectNulls={false} isAnimationActive={false} />
               <Line dataKey="net_physical_20d_oz" stroke="#94a3b8" strokeDasharray="4 3" strokeWidth={c === "net_physical_20d_oz" ? 4 : 2} strokeOpacity={seriesOpacity(c, "net_physical_20d_oz")} dot={false} connectNulls={false} isAnimationActive={false} />

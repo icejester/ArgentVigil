@@ -162,3 +162,17 @@ def test_derived_history_from_snapshots(tmp_db):
     # real line items are never overridden
     only_new = vault_flow.derive_rows_from_snapshots("XAG", exclude={("2026-07-02", "V")})
     assert "2026-07-02" not in {r["report_date"] for r in only_new}
+
+
+def test_system_flow_includes_derived_days(tmp_db):
+    db.upsert_depository_rows([
+        _snap("2026-07-01", "V", 10.0, 30.0, 10.0, 30.0),
+        _snap("2026-07-02", "V", 10.0, 10.0, 10.0, 30.0),   # total -20: derived out, side unknown
+        _snap("2026-07-03", "V", 10.0, 15.0, 10.0, 10.0),   # total +5: derived in
+    ])
+    out = vault_flow.compute_system_flow("XAG")
+    by = {d["report_date"]: d for d in out["vault_flow"]}
+    assert by["2026-07-02"]["withdrawn_unsplit_oz"] == 20 and by["2026-07-02"]["derived_vaults"] == 1
+    assert by["2026-07-02"]["net_physical_oz"] == -20
+    assert by["2026-07-03"]["received_oz"] == 5
+    assert out["line_items_start"] is None

@@ -175,13 +175,39 @@ def compute_system_flow(metal: str, since: str | None = None) -> dict:
     day's sums and is counted in `unknown_vaults` so the day isn't read as
     complete."""
     rows = db.get_vault_flow(metal, since=since)
+    real_start = min((r["report_date"] for r in rows), default=None)
+    # Days that predate line items: physical movement derived from each vault's
+    # own day-over-day totals (exact), flagged derived. The withdrawn side
+    # (registered vs eligible) is not recoverable, so it is its own bucket.
+    derived = [
+        r for r in derive_rows_from_snapshots(metal, {(r["report_date"], r["depository"]) for r in rows})
+        if not since or r["report_date"] >= since
+    ]
     by_date: dict[str, dict] = {}
-    for r in rows:
-        d = by_date.setdefault(r["report_date"], {
-            "report_date": r["report_date"], "activity_date": r["activity_date"],
+
+    def _day(r):
+        return by_date.setdefault(r["report_date"], {
+            "report_date": r["report_date"], "activity_date": r.get("activity_date"),
             "received_oz": 0.0, "withdrawn_reg_oz": 0.0, "withdrawn_elig_oz": 0.0,
+            "withdrawn_unsplit_oz": 0.0,
             "reg_to_elig_oz": 0.0, "elig_to_reg_oz": 0.0, "unknown_vaults": 0,
+            "derived_vaults": 0, "ambiguous_vaults": 0,
         })
+
+    for r in derived:
+        d = _day(r)
+        d["derived_vaults"] += 1
+        d["received_oz"] += r["total_received"]
+        d["withdrawn_unsplit_oz"] += r["total_withdrawn"]
+        adj = r["reg_adjustment"]
+        if adj is None:
+            d["ambiguous_vaults"] += 1
+        elif adj < 0:
+            d["reg_to_elig_oz"] += -adj
+        elif adj > 0:
+            d["elig_to_reg_oz"] += adj
+    for r in rows:
+        d = _day(r)
         if r["total_received"] is None or r["total_withdrawn"] is None or r["reg_adjustment"] is None:
             d["unknown_vaults"] += 1
             continue
@@ -195,7 +221,7 @@ def compute_system_flow(metal: str, since: str | None = None) -> dict:
             d["elig_to_reg_oz"] += adj
     flow = [by_date[k] for k in sorted(by_date)]
     for i, d in enumerate(flow):
-        d["withdrawn_oz"] = d["withdrawn_reg_oz"] + d["withdrawn_elig_oz"]
+        d["withdrawn_oz"] = d["withdrawn_reg_oz"] + d["withdrawn_elig_oz"] + d["withdrawn_unsplit_oz"]
         d["net_physical_oz"] = d["received_oz"] - d["withdrawn_oz"]
         for n in (5, 20):
             window = flow[max(0, i - n + 1): i + 1]
@@ -217,6 +243,7 @@ def compute_system_flow(metal: str, since: str | None = None) -> dict:
     return {
         "metal": metal,
         "coverage_start": flow[0]["report_date"] if flow else None,
+        "line_items_start": real_start,
         "vault_flow": flow,
         "delivery_stopped": notices,
     }
