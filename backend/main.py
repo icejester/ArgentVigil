@@ -19,6 +19,7 @@ from . import db
 from . import delivery_behavior
 from . import depositories
 from . import fed_structure
+from . import lease_rate
 from . import margin_sim
 from . import models
 from . import sources
@@ -426,6 +427,16 @@ async def slv_db(since: str | None = Query(None)):
     COMEX-approved NY vaults — summing would double count). History
     accumulates forward from the first fetch."""
     return {"success": True, "data": db.get_slv_history(since=since)}
+
+
+@api_router.get("/implied-lease/db")
+async def implied_lease_db(metal: str = Query("XAG"), since: str | None = Query(None)):
+    """Derived estimate (SOFR − annualized front/next carry), NOT an official
+    LBMA lease rate — Stock & Flow Story #6. Computed at read time."""
+    metal = metal.upper()
+    if metal not in ("XAG", "XAU"):
+        raise HTTPException(400, "metal must be XAG or XAU")
+    return {"success": True, "data": lease_rate.compute_implied_lease(metal, since=since)}
 
 
 @api_router.get("/pslv/db")
