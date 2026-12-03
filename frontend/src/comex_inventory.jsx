@@ -277,23 +277,6 @@ function VaultSnapshotPanel({ metal, depositoriesHistory, aggregateHistory, sfWi
   const pctDeliverableDelta =
     pctDeliverable != null && prevPctDeliverable != null ? pctDeliverable - prevPctDeliverable : null;
 
-  // Full historical series for the "Deliverable % Over Time" chart below —
-  // sourced from the COMEX-wide aggregate table (inventory_aggregate /
-  // gold_inventory_aggregate), NOT the per-vault pivot above. The per-vault
-  // breakdown (depositoriesHistory) only has real history from whenever
-  // that specific table started being populated (2026-07-01 silver /
-  // 2026-07-04 gold, no upstream backfill) — but the aggregate table
-  // already carries its own real registered/eligible columns back to
-  // 2020-01-02 (silver) / 2026-02-02 (gold), since it's a different,
-  // longer-lived upstream feed. Using it here means this one chart gets a
-  // real multi-year window even though the bar chart/pie above it (which
-  // genuinely need the per-vault split) cannot. Same window filter
-  // (filterBySFWindow) as every other Stock & Flow chart.
-  const aggregateRows = filterBySFWindow(aggregateHistory || [], sfWindow, sfCustomStart, sfCustomEnd);
-  const pctDeliverableSeries = aggregateRows
-    .filter((r) => r.registered != null && r.eligible != null && r.registered + r.eligible > 0)
-    .map((r) => ({ date: r.date, pct: (r.registered / (r.registered + r.eligible)) * 100 }));
-
   return (
     <div className="comex-panel comex-panel--vault-snapshot">
       <div className="comex-panel-header">
@@ -504,58 +487,6 @@ function VaultSnapshotPanel({ metal, depositoriesHistory, aggregateHistory, sfWi
             );
           })}
         </div>
-
-        {pctDeliverableSeries.length > 1 && (
-          <div style={{ marginTop: 16 }}>
-            <div className="comex-panel-note" style={{ marginBottom: 4 }}>
-              Deliverable % over time — COMEX-wide registered's share of registered+eligible
-              stock, one point per real day in the current window. Sourced from the aggregate
-              inventory series, not the per-vault breakdown above, so it reaches back to real
-              history's actual start ({metal === "XAU" ? "2026-02-02" : "2020-01-02"}) rather
-              than being limited to per-vault data's shorter window. Gaps are days with no real
-              registered/eligible split reported upstream, not zero activity.
-            </div>
-            <ResponsiveContainer width="100%" height={160}>
-              <LineChart
-                data={pctDeliverableSeries}
-                margin={{ top: 4, right: 20, left: 12, bottom: 4 }}
-                onClick={(state) => {
-                  if (state?.activeLabel && onPin) onPin(state.activeLabel);
-                }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="#2a2f3a" />
-                <XAxis
-                  dataKey="date"
-                  ticks={xTicks(pctDeliverableSeries, 8)}
-                  tickFormatter={(d) => `${d.slice(5, 7)}/${d.slice(8, 10)}`}
-                  tick={{ fill: TEXT_MUTED, fontSize: 11 }}
-                />
-                <YAxis
-                  domain={["auto", "auto"]}
-                  tickFormatter={(v) => `${v.toFixed(0)}%`}
-                  tick={{ fill: TEXT_MUTED, fontSize: 11 }}
-                  width={44}
-                />
-                <Tooltip
-                  contentStyle={{ background: "#1a1f2b", border: "1px solid #2e3547" }}
-                  formatter={(v) => [`${v.toFixed(1)}%`, "Deliverable"]}
-                  labelStyle={{ color: "#c8d0de" }}
-                />
-                {pinnedDateSnapped && (
-                  <ReferenceLine x={pinnedDateSnapped} stroke="#e0a84c" strokeDasharray="3 3" />
-                )}
-                <Line
-                  type="monotone"
-                  dataKey="pct"
-                  stroke="#4ea1e0"
-                  strokeWidth={2}
-                  dot={false}
-                  isAnimationActive={false}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        )}
       </div>
     </div>
   );
