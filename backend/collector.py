@@ -905,6 +905,56 @@ async def _fetch_and_persist_shfe_gold_warehouses() -> list[dict]:
     return enriched
 
 
+def parse_slv_page(html: str) -> dict:
+    """Pull ounces/tonnes/shares + as-of date out of iShares' SLV product page
+    (confirmed 2026-12-03: the page embeds HTML-escaped JSON with
+    `ounces`/`tonnes` objects carrying formattedValue + formattedAsOfDate, and
+    data-id spans for shares outstanding). Raises ValueError on a missing or
+    implausible figure rather than persisting a guess."""
+    import re
+    from datetime import datetime as _dt
+
+    def _field(name: str):
+        m = re.search(
+            r'&quot;' + name + r'&quot;:\{[^}]*?&quot;formattedValue&quot;:&quot;([^&]+)&quot;'
+            r'[^}]*?&quot;formattedAsOfDate&quot;:&quot;([^&]+)&quot;', html)
+        if not m:
+            raise ValueError(f"SLV page: no '{name}' block found")
+        return float(m.group(1).replace(",", "")), m.group(2)
+
+    ounces, as_of = _field("ounces")
+    tonnes, _ = _field("tonnes")
+    if not (100_000_000 <= ounces <= 1_500_000_000):
+        raise ValueError(f"SLV page: ounces {ounces!r} outside plausible range")
+    shares = None
+    m = re.search(r'keyFundFacts-sharesOutstanding">([\d,]+)<', html)
+    if m:
+        shares = float(m.group(1).replace(",", ""))
+    return {
+        "as_of_date": _dt.strptime(as_of, "%b %d, %Y").strftime("%Y-%m-%d"),
+        "ounces": ounces, "tonnes": tonnes, "shares_outstanding": shares,
+    }
+
+
+async def _fetch_and_persist_slv() -> dict:
+    """iShares Silver Trust ounces in trust (Stock & Flow Story #5). One page
+    fetch per cycle; the figure is trade-date based and keyed on the page's
+    own as-of date."""
+    resp = await _client.get(
+        "https://www.ishares.com/us/products/239855/ishares-silver-trust-fund",
+        headers={"User-Agent": "ArgentVigil/1.0 (personal)"},
+        follow_redirects=True,
+        timeout=30,
+    )
+    resp.raise_for_status()
+    try:
+        row = parse_slv_page(resp.text)
+    except ValueError as e:
+        raise HTTPException(502, str(e))
+    db.upsert_slv_row(row)
+    return row
+
+
 async def _fetch_and_persist_pslv() -> dict:
     resp = await _client.get(
         "https://sprott.com/api/FinancialData/v1/BullionCalculatorData",
@@ -3066,6 +3116,7 @@ def register_sources() -> None:
         "shfe_warehouses": (_fetch_and_persist_shfe_warehouses, ["shfe_warehouse"], "SHFE per-warehouse warrant snapshot, daily."),
         "shfe_gold_history": (_fetch_and_persist_shfe_gold_history, ["shfe_gold_inventory"], "SHFE gold inventory, daily."),
         "shfe_gold_warehouses": (_fetch_and_persist_shfe_gold_warehouses, ["shfe_gold_warehouse"], "SHFE gold per-warehouse warrant snapshot, daily."),
+        "slv": (_fetch_and_persist_slv, ["slv_snapshot"], "iShares Silver Trust (SLV) ounces in trust, daily, from the product page."),
         "pslv": (_fetch_and_persist_pslv, ["pslv_snapshot"], "Sprott PSLV custodial ounces, direct from Sprott's API."),
         "futures_curve_spread": (_fetch_and_persist_curve_spread, ["futures_curve_spread"], "COMEX front/next-month futures spread (Yahoo Finance), daily."),
     }

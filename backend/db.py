@@ -180,6 +180,14 @@ CREATE TABLE IF NOT EXISTS shfe_gold_warehouse (
     PRIMARY KEY (date, warehouse)
 );
 
+CREATE TABLE IF NOT EXISTS slv_snapshot (
+    as_of_date TEXT PRIMARY KEY,   -- the page's own "as of" date (trade-date basis), never the fetch day
+    ounces REAL,
+    tonnes REAL,
+    shares_outstanding REAL,
+    fetched_at TEXT DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS pslv_snapshot (
     date TEXT PRIMARY KEY,
     total_oz REAL,
@@ -2415,6 +2423,31 @@ def upsert_pslv_row(row: dict):
                VALUES (:date, :total_oz, :nav_per_unit, :total_nav, :units)""",
             row,
         )
+
+
+def upsert_slv_row(row: dict):
+    """Upsert: iShares notes small differences between the webpage's trade-date
+    figure and later accounting figures, so a re-fetch may revise a day."""
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO slv_snapshot (as_of_date, ounces, tonnes, shares_outstanding)
+               VALUES (:as_of_date, :ounces, :tonnes, :shares_outstanding)
+               ON CONFLICT(as_of_date) DO UPDATE SET ounces=excluded.ounces,
+                 tonnes=excluded.tonnes, shares_outstanding=excluded.shares_outstanding,
+                 fetched_at=datetime('now')""",
+            row,
+        )
+
+
+def get_slv_history(since: str | None = None) -> list[dict]:
+    q = "SELECT as_of_date, ounces, tonnes, shares_outstanding FROM slv_snapshot"
+    args: list = []
+    if since:
+        q += " WHERE as_of_date >= ?"
+        args.append(since)
+    q += " ORDER BY as_of_date"
+    with get_conn() as conn:
+        return [dict(r) for r in conn.execute(q, args).fetchall()]
 
 
 def get_latest_pslv() -> dict | None:

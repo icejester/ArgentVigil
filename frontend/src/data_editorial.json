@@ -2029,5 +2029,41 @@
         ]
       }
     ]
+  },
+  {
+    "key": "slv",
+    "label": "iShares Silver Trust (SLV)",
+    "origin": "iShares product page for SLV (ishares.com/us/products/239855). Ounces and tonnes in trust are embedded in the page as escaped JSON with the page's own as-of date (trade-date basis; iShares notes small differences from later accounting figures). The page's fund-data download carries daily shares outstanding and NAV back to 2006 but no ounces, so ounces accumulate forward from the first fetch. Personal, non-commercial use per iShares' terms. SLV metal sits partly in COMEX-approved New York vaults, so it is shown beside COMEX stocks and never summed with them.",
+    "sourceKeys": [
+      "slv"
+    ],
+    "curl": "curl -sL -A \"ArgentVigil/1.0 (personal)\" https://www.ishares.com/us/products/239855/ishares-silver-trust-fund -o slv.html\n# ounces: the \"ounces\" object (formattedValue, formattedAsOfDate) in the page's escaped JSON",
+    "tables": [
+      {
+        "name": "slv_snapshot",
+        "fields": [
+          [
+            "as_of_date",
+            "PK — the page's own as-of date, never the fetch day"
+          ],
+          [
+            "ounces",
+            "Troy oz in trust"
+          ],
+          [
+            "tonnes",
+            "Tonnes in trust (1 tonne = 32,150.7465 troy oz)"
+          ],
+          [
+            "shares_outstanding",
+            "Shares outstanding from the same page"
+          ],
+          [
+            "fetched_at",
+            "When AV last wrote this row"
+          ]
+        ]
+      }
+    ]
   }
 ]

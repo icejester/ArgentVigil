@@ -419,6 +419,15 @@ async def shfe_gold_db_warehouses_history():
 
 
 
+@api_router.get("/slv/db")
+async def slv_db(since: str | None = Query(None)):
+    """SLV ounces in trust, one row per iShares as-of date. Kept separate from
+    COMEX stocks and never summed with them (SLV metal sits partly in
+    COMEX-approved NY vaults — summing would double count). History
+    accumulates forward from the first fetch."""
+    return {"success": True, "data": db.get_slv_history(since=since)}
+
+
 @api_router.get("/pslv/db")
 async def pslv_db():
     row = db.get_latest_pslv()
