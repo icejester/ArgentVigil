@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import {
   ComposedChart,
   Bar,
-  Line,
+  Area,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -13,6 +13,7 @@ import {
 } from "recharts";
 import { FORCE_REFRESH_EVENT } from "./refresh_controls";
 import { nearestRowDate } from "./date_utils";
+import { ClickLegend, seriesOpacity, STOCK_REG_COLOR, STOCK_ELIG_COLOR } from "./stock_flow_shared";
 import { apiFetch } from "./api_client";
 
 import { TEXT_MUTED, TEXT_SUBTLE } from "./palette";
@@ -66,28 +67,37 @@ function barColor(flagType) {
 // truth for label/color/detail text, click-to-toggle (not hover) behavior.
 const RECLASSIFICATION_LEGEND = [
   {
+    key: "registered",
+    label: "Registered (left axis, stacked)",
+    color: STOCK_REG_COLOR,
+    eli5: "COMEX warranted metal, deliverable against a contract. The lower band of the stack.",
+  },
+  {
+    key: "eligible",
+    label: "Eligible (stacked on top; upper edge = total vault volume)",
+    color: STOCK_ELIG_COLOR,
+    eli5: "COMEX metal stored but not warranted. Stacked on registered, so the top edge of the two bands is the total physical stack (registered + eligible).",
+  },
+  {
     key: "normal",
-    legendLabel: "Normal move",
+    readKey: "total_delta",
+    label: "Normal move (right axis)",
     color: NORMAL_COLOR,
-    eli5: "A day's registered-inventory change where either delivery-notice volume covers at least 10% of the move, or the move is small/flat enough not to trigger a check. Most days.",
+    eli5: "A day's change in the total stack where either delivery-notice volume covers at least 10% of the registered move, or the move is small/flat enough not to trigger a check. Most days.",
   },
   {
     key: "reclassification",
-    legendLabel: "Flagged — reclassification",
+    readKey: "total_delta",
+    label: "Flagged — reclassification",
     color: RECLASSIFICATION_COLOR,
     eli5: "Registered inventory rose, but that day's real delivery-notice volume covered less than 10% of the increase — consistent with existing eligible stock being re-designated registered rather than fresh metal physically arriving. A structural fact about how the increase looks, not an implication of wrongdoing.",
   },
   {
     key: "deregistration",
-    legendLabel: "Flagged — deregistration",
+    readKey: "total_delta",
+    label: "Flagged — deregistration",
     color: DEREGISTRATION_COLOR,
     eli5: "The mirror case: registered inventory fell, but that day's real delivery-notice volume covered less than 10% of the drop — consistent with registered stock being re-designated back to eligible (still in the vault, never left) rather than metal actually being withdrawn from COMEX custody.",
-  },
-  {
-    key: "total_volume",
-    legendLabel: "Total vault volume",
-    color: TOTAL_VOLUME_COLOR,
-    eli5: "Total COMEX silver holdings (registered + eligible) each day — the physical stack itself, plotted on its own right-hand axis since its scale (hundreds of millions of oz) is far larger than the day-to-day change the bars show.",
   },
 ];
 
@@ -182,6 +192,8 @@ function ReclassificationTooltipContent({ active, label, rows }) {
       </div>
       <div style={{ color: TEXT_MUTED }}>Delivery volume: {fmt_oz(d.delivery_volume_oz)}</div>
       <div style={{ color: TEXT_MUTED }}>Total in vault: {fmt_oz(d.total_oz)}</div>
+      <div style={{ color: STOCK_REG_COLOR }}>Registered: {fmt_oz(d.registered_oz)}</div>
+      <div style={{ color: STOCK_ELIG_COLOR }}>Eligible: {fmt_oz(d.eligible_oz)}</div>
     </div>
   );
 }
@@ -210,11 +222,34 @@ function ReclassificationChart({ reclassification, sfWindow, sfCustomStart, sfCu
   const rows = filterBySFWindow(allRows, sfWindow, sfCustomStart, sfCustomEnd);
   const reclassCount = rows.filter((d) => d.flag_type === "reclassification").length;
   const deregCount = rows.filter((d) => d.flag_type === "deregistration").length;
-  const deltaAxis = niceAxis(
-    rows.map((d) => d.total_delta).filter((v) => v != null),
-    { includeZero: true }
-  );
-  const totalAxis = niceAxis(rows.map((d) => d.total_oz).filter((v) => v != null));
+  // Same normalized scaling as the vault dossier chart: stock axis hugs the
+  // data with room below, flow axis symmetric about zero with bars in the
+  // lower band. Stacked areas read a missing value as 0, so interior gaps are
+  // bridged with the last real reading and leading rows without one are dropped.
+  const chartRows = [];
+  let prevStock = null;
+  for (const d of rows) {
+    const r = { ...d };
+    if (r.registered_oz != null && r.total_oz != null) {
+      r.eligible_oz = r.total_oz - r.registered_oz;
+      prevStock = r;
+    } else if (prevStock) {
+      r.registered_oz = prevStock.registered_oz;
+      r.eligible_oz = prevStock.eligible_oz;
+    } else continue;
+    chartRows.push(r);
+  }
+  let lo = Infinity, hi = -Infinity, m = 0;
+  for (const r of chartRows) {
+    lo = Math.min(lo, r.registered_oz);
+    hi = Math.max(hi, r.registered_oz + r.eligible_oz);
+    if (r.total_delta != null) m = Math.max(m, Math.abs(r.total_delta));
+  }
+  const span = Math.max(hi - lo, hi * 0.02, 1);
+  const fm = (m || 1) * 1.1;
+  const scale = isFinite(lo)
+    ? { stock: [Math.max(0, lo - span * 0.9), hi + span * 0.08], flow: [-fm, fm * 3.2], flowTicks: [-fm, 0, fm], dec: span < 2e6 ? 2 : 1 }
+    : { stock: ["auto", "auto"], flow: ["auto", "auto"], flowTicks: undefined, dec: 1 };
   const coverageNote = coverageStart
     ? `Delivery-notice data only exists from ${coverageStart} onward — days before that can't be checked for a flag, and are not shown as confirmed clean.`
     : `No delivery-notice data persisted yet — no day can currently be checked for a flag.`;
@@ -223,114 +258,53 @@ function ReclassificationChart({ reclassification, sfWindow, sfCustomStart, sfCu
     return <div className="flow-panel-note">No inventory history persisted yet. {coverageNote}</div>;
   }
 
-  const pinnedDateSnapped = nearestRowDate(rows, pinnedDate);
+  const pinnedDateSnapped = nearestRowDate(chartRows, pinnedDate);
 
   return (
     <>
       <div className="flow-panel-note">
-        The COMEX physical silver stack, day by day. Bars show the day's change in registered
-        inventory — green for a normal move, red when a registered increase looks like
+        The COMEX physical stack, day by day: registered and eligible stacked on the left axis (the top edge is the total vault volume), and bars for the day's change in the total on their own right axis — green for a normal move, red when a registered increase looks like
         reclassification of existing eligible stock rather than fresh metal arriving, amber when a
         registered decrease looks like de-registration back to eligible rather than metal actually
         leaving COMEX custody (both: delivery-notice volume covered less than 10% of the move —
-        structural facts, not implications of wrongdoing). The blue line is total vault holdings
-        (registered + eligible).{" "}
+        structural facts, not implications of wrongdoing).{" "}
         {reclassCount} reclassification / {deregCount} deregistration day(s) shown of {rows.length}.{" "}
         {coverageNote}
         {onPin && " Click a bar to pin this date across the Stock & Flow charts below."}
       </div>
-      <div className="comex-legend-list comex-legend-list--horizontal">
-        {RECLASSIFICATION_LEGEND.map(({ key, legendLabel, color }) => (
-          <button
-            key={key}
-            className={`comex-legend-item legend-btn-row${clickedKey === key ? " legend-btn-row--baseline" : ""}`}
-            style={{ "--legend-color": color }}
-            onClick={() => toggle(key)}
-          >
-            <span className="comex-legend-swatch" style={{ background: color }} />
-            <span>{legendLabel}</span>
-          </button>
-        ))}
-      </div>
-      {clickedKey && (
-        <div className="comex-panel-note comex-panel-note--eli5">
-          {RECLASSIFICATION_LEGEND.find((d) => d.key === clickedKey)?.eli5}
-        </div>
-      )}
-      <ResponsiveContainer width="100%" height={280}>
+      <ResponsiveContainer width="100%" height={420}>
         <ComposedChart
-          data={rows}
+          data={chartRows}
+          barCategoryGap="12%"
           margin={{ top: 4, right: 20, left: 12, bottom: 4 }}
           onClick={(state) => {
             if (state?.activeLabel && onPin) onPin(state.activeLabel);
           }}
         >
           <CartesianGrid strokeDasharray="3 3" stroke="#2a2f3a" />
-          <XAxis
-            dataKey="date"
-            tickFormatter={fmt_year_month}
-            ticks={xTicks(rows, 10)}
-            tick={{ fill: TEXT_MUTED, fontSize: 11 }}
-          />
-          <YAxis
-            yAxisId="delta"
-            // Domain + ticks computed from this window's REAL total_delta
-            // values (niceAxis, above) rather than a fixed constant — gold
-            // and silver have genuinely different real magnitudes (silver's
-            // daily change swings ~±3M oz, gold's ~±4M but off a much
-            // smaller total base), so a domain tuned for one metal silently
-            // mis-scaled the other (confirmed live: gold rendered as a flat
-            // garbage line under silver's hardcoded ±4M/300-400M domains).
-            // A prior attempt at a computed domain had a real Recharts
-            // signature bug (domain functions are called as two positional
-            // args (dataMin, dataMax), not one destructurable array) — fixed
-            // here by computing the domain in plain JS before render instead
-            // of inside Recharts' own domain-function callback.
-            domain={deltaAxis.domain}
-            tickFormatter={(v) => `${(v / 1_000_000).toFixed(1)}M`}
-            ticks={deltaAxis.ticks}
-            tick={{ fill: TEXT_MUTED, fontSize: 11 }}
-            label={{ value: "Δ oz", position: "insideTopLeft", fill: TEXT_SUBTLE, fontSize: 11 }}
-          />
-          <YAxis
-            yAxisId="total"
-            orientation="right"
-            // Same real-data-driven domain approach as the "delta" axis
-            // above — gold's total vault volume (~23-33M oz) is roughly an
-            // order of magnitude smaller than silver's (~300-360M oz).
-            domain={totalAxis.domain}
-            tickFormatter={(v) => `${(v / 1_000_000).toFixed(0)}M`}
-            ticks={totalAxis.ticks}
-            tick={{ fill: TOTAL_VOLUME_COLOR, fontSize: 11 }}
-            label={{ value: "total oz", angle: 90, position: "insideTopRight", fill: TOTAL_VOLUME_COLOR, fontSize: 11 }}
-          />
-          <Tooltip content={<ReclassificationTooltipContent rows={rows} />} />
-          {pinnedDateSnapped && (
-            <ReferenceLine yAxisId="delta" x={pinnedDateSnapped} stroke="#e0a84c" strokeDasharray="3 3" />
-          )}
+          <XAxis dataKey="date" tickFormatter={fmt_year_month} ticks={xTicks(chartRows, 10)} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+          <YAxis yAxisId="stock" domain={scale.stock} allowDataOverflow
+            tickFormatter={(v) => `${(v / 1_000_000).toFixed(scale.dec)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+          <YAxis yAxisId="delta" orientation="right" domain={scale.flow} allowDataOverflow ticks={scale.flowTicks}
+            tickFormatter={(v) => `${(v / 1_000_000).toFixed(scale.dec)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+          <Tooltip content={<ReclassificationTooltipContent rows={chartRows} />} />
+          {pinnedDateSnapped && <ReferenceLine yAxisId="stock" x={pinnedDateSnapped} stroke="#e0a84c" strokeDasharray="3 3" />}
           <ReferenceLine yAxisId="delta" y={0} stroke="#4a5268" />
-          <Bar
-            yAxisId="delta"
-            dataKey="total_delta"
-            isAnimationActive={false}
-            fillOpacity={clickedKey === "total_volume" ? 0.25 : 1}
-          >
-            {rows.map((d) => (
-              <Cell key={d.date} fill={barColor(d.flag_type)} />
-            ))}
+          <Area yAxisId="stock" type="monotone" dataKey="registered_oz" stackId="s" stroke={STOCK_REG_COLOR}
+            strokeWidth={clickedKey === "registered" ? 4 : 2.5} strokeOpacity={seriesOpacity(clickedKey, "registered")}
+            fill={STOCK_REG_COLOR} fillOpacity={seriesOpacity(clickedKey, "registered", 0.35)} connectNulls isAnimationActive={false} />
+          <Area yAxisId="stock" type="monotone" dataKey="eligible_oz" stackId="s" stroke={STOCK_ELIG_COLOR}
+            strokeWidth={clickedKey === "eligible" ? 4 : 2.5} strokeOpacity={seriesOpacity(clickedKey, "eligible")}
+            fill={STOCK_ELIG_COLOR} fillOpacity={seriesOpacity(clickedKey, "eligible", 0.25)} connectNulls isAnimationActive={false} />
+          <Bar yAxisId="delta" dataKey="total_delta" isAnimationActive={false}>
+            {chartRows.map((d) => {
+              const k = d.flag_type ?? "normal";
+              return <Cell key={d.date} fill={barColor(d.flag_type)} fillOpacity={seriesOpacity(clickedKey, k)} />;
+            })}
           </Bar>
-          <Line
-            yAxisId="total"
-            type="monotone"
-            dataKey="total_oz"
-            stroke={TOTAL_VOLUME_COLOR}
-            dot={false}
-            strokeWidth={clickedKey === "total_volume" ? 3 : 2}
-            strokeOpacity={clickedKey && clickedKey !== "total_volume" ? 0.3 : 1}
-            isAnimationActive={false}
-          />
         </ComposedChart>
       </ResponsiveContainer>
+      <ClickLegend items={RECLASSIFICATION_LEGEND} clicked={clickedKey} onClick={setClickedKey} rows={chartRows} pinnedDate={pinnedDate} />
       {pinnedDateSnapped && (
         <div style={{ marginTop: 4 }}>
           <ReclassificationTooltipContent active label={pinnedDateSnapped} rows={rows} />

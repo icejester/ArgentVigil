@@ -151,10 +151,11 @@ export function ClickLegend({ items, clicked, onClick, rows, pinnedDate }) {
   let readout = null;
   if (item && rows?.length) {
     const pin = pinnedDate ? [...rows].reverse().find((r) => r.date <= pinnedDate) : null;
-    const row = pin || [...rows].reverse().find((r) => r[item.key] != null) || rows[rows.length - 1];
+    const rk = item.readKey || item.key;
+    const row = pin || [...rows].reverse().find((r) => r[rk] != null) || rows[rows.length - 1];
     readout = (
       <div style={{ marginTop: 6 }}>
-        <RowTooltipContent active label={row.date} rows={rows} fields={[{ key: item.key, label: item.label, color: item.color, fmt: item.fmt }]} />
+        <RowTooltipContent active label={row.date} rows={rows} fields={[{ key: rk, label: item.label, color: item.color, fmt: item.fmt }]} />
       </div>
     );
   }

@@ -201,6 +201,7 @@ def compute_reclassification_signal(metal: str, limit: int | None = None) -> dic
             days.append({
                 "date": row["date"],
                 "registered_delta": None,
+                "registered_oz": registered,
                 "delivery_volume_oz": None,
                 "total_oz": total,
                 "prev_total_oz": None,
@@ -245,6 +246,7 @@ def compute_reclassification_signal(metal: str, limit: int | None = None) -> dic
         days.append({
             "date": row["date"],
             "registered_delta": round(delta, 2),
+            "registered_oz": registered,
             "delivery_volume_oz": delivery_volume_oz,
             "total_oz": total,
             "prev_total_oz": total - total_delta if total_delta is not None else None,
