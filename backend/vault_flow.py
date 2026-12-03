@@ -83,6 +83,56 @@ def classify_row(row: dict) -> dict:
     return out
 
 
+def derive_rows_from_snapshots(metal: str, exclude: set[tuple[str, str]] | None = None) -> list[dict]:
+    """Day-over-day movement for days that predate comex_vault_flow, derived from
+    the per-vault snapshot tables' own previous-day balances (the spec's
+    totals-only fallback). Rows are marked `derived: True` and carry no
+    received/withdrawn/adjustment from the source:
+
+      change in total      = real physical ounces (exact, immune to relabeling)
+      total flat, reg moved = a pure relabel of |change in registered|
+      total moved, reg moved by a different amount = AMBIGUOUS (physical and a
+        relabel both possible); physical is still exact, the relabel is unknown (NULL)
+
+    `exclude` = {(report_date, depository)} that already have real line items;
+    those are never overridden. Keys are the date the snapshot row was stored
+    under (older rows used the server date, so a day can be off by one).
+    """
+    exclude = exclude or set()
+    out = []
+    for r in db.get_depository_snapshots_with_prev(metal):
+        if (r["date"], r["depository"]) in exclude:
+            continue
+        t, pt = r["total"], r["prev_total"]
+        g, pg = r["registered"], r["prev_registered"]
+        if None in (t, pt, g, pg):
+            continue
+        d_total, d_reg = t - pt, g - pg
+        near = lambda x: abs(x) <= RECON_TOLERANCE_OZ
+        relabel = None  # signed: negative = registered -> eligible
+        if near(d_total):
+            movement = "flat" if near(d_reg) else "relabel"
+            relabel = 0.0 if near(d_reg) else d_reg
+        elif near(d_reg) or near(d_reg - d_total):
+            movement = "in" if d_total > 0 else "out"
+            relabel = 0.0
+        else:
+            movement = "mixed"   # ambiguous: physical exact, relabel not recoverable
+        out.append({
+            "metal": metal, "depository": r["depository"], "report_date": r["date"],
+            "activity_date": None, "derived": True,
+            "total_received": max(d_total, 0.0), "total_withdrawn": max(-d_total, 0.0),
+            "reg_adjustment": relabel, "elig_adjustment": (-relabel if relabel is not None else None),
+            "total_net": d_total, "reg_today": g, "elig_today": r["eligible"], "total_today": t,
+            "physical_in_oz": max(d_total, 0.0), "physical_out_oz": max(-d_total, 0.0),
+            "physical_net_oz": d_total,
+            "relabel_oz": abs(relabel) if relabel is not None else None,
+            "relabel_direction": None if not relabel else ("reg_to_elig" if relabel < 0 else "elig_to_reg"),
+            "movement": movement, "checks": {}, "reconciles": None,
+        })
+    return out
+
+
 def _sum(row: dict, *keys):
     vals = [_num(row.get(k)) for k in keys]
     return None if any(v is None for v in vals) else sum(vals)

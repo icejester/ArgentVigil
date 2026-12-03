@@ -103,7 +103,14 @@ def dossier(metal: str, depository: str) -> dict | None:
             ],
         }
 
-    flow = [r for r in db.get_vault_flow(metal) if base_name(r["depository"]) == base]
+    real = [r for r in db.get_vault_flow(metal) if base_name(r["depository"]) == base]
+    have = {(r["report_date"], r["depository"]) for r in db.get_vault_flow(metal)}
+    classified = vault_flow.classify_rows(real)
+    # Days before line items existed: derive net movement from the snapshot
+    # tables' previous-day balances (flagged derived=True; never overrides real).
+    derived = [r for r in vault_flow.derive_rows_from_snapshots(metal, exclude=have)
+               if base_name(r["depository"]) == base]
+    flow_history = sorted(derived + classified, key=lambda r: (r["report_date"], r["depository"]))
     return {
         "metal": metal,
         "depository": dep,
@@ -114,7 +121,7 @@ def dossier(metal: str, depository: str) -> dict | None:
            if len(facilities) > 1 else ""),
         "today": today,
         "stock_history": hist,
-        "flow_history": vault_flow.classify_rows(flow),
+        "flow_history": flow_history,
         "events": events,
         "reference_reviewed_as_of": ref.get("reviewed_as_of"),
     }

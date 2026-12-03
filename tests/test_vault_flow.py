@@ -136,3 +136,29 @@ async def test_system_routes(client, tmp_db):
     assert (await client.get("/api/v1/vault-flow/db/system?metal=XAU")).status_code == 200
     assert (await client.get("/api/v1/vault-flow/db/delivery-month?metal=XAG")).json()["data"]["months"] == []
     assert (await client.get("/api/v1/vault-flow/db/system?metal=bad")).status_code == 400
+
+
+def _snap(date, dep, reg, elig, preg, pelig):
+    return {"date": date, "depository": dep, "registered": reg, "eligible": elig, "total": reg + elig,
+            "prev_registered": preg, "prev_eligible": pelig, "prev_total": preg + pelig}
+
+
+def test_derived_history_from_snapshots(tmp_db):
+    db.upsert_depository_rows([
+        _snap("2026-07-01", "V", 10.0, 90.0, 10.0, 90.0),       # flat
+        _snap("2026-07-02", "V", 10.0, 70.0, 10.0, 90.0),       # eligible out 20
+        _snap("2026-07-03", "V", 25.0, 55.0, 10.0, 70.0),       # pure relabel: total flat, reg +15
+        _snap("2026-07-04", "V", 30.0, 40.0, 25.0, 55.0),       # total -10, reg +5 -> ambiguous
+        _snap("2026-07-05", "V", 5.0, 40.0, 30.0, 40.0),        # reg -25, total -25 -> physical out
+    ])
+    rows = {r["report_date"]: r for r in vault_flow.derive_rows_from_snapshots("XAG")}
+    assert rows["2026-07-01"]["movement"] == "flat"
+    assert rows["2026-07-02"]["movement"] == "out" and rows["2026-07-02"]["physical_net_oz"] == -20
+    r3 = rows["2026-07-03"]
+    assert r3["movement"] == "relabel" and r3["reg_adjustment"] == 15 and r3["physical_net_oz"] == 0
+    r4 = rows["2026-07-04"]
+    assert r4["movement"] == "mixed" and r4["reg_adjustment"] is None and r4["physical_net_oz"] == -10
+    assert all(r["derived"] and r["reconciles"] is None for r in rows.values())
+    # real line items are never overridden
+    only_new = vault_flow.derive_rows_from_snapshots("XAG", exclude={("2026-07-02", "V")})
+    assert "2026-07-02" not in {r["report_date"] for r in only_new}

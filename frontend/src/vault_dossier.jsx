@@ -91,7 +91,8 @@ function LogTable({ rows, multiVariant }) {
               <td>{fmtSignedOz(r.reg_adjustment)}</td>
               <td>{fmtSignedOz(r.elig_adjustment)}</td>
               <td>
-                {r.movement ?? "—"}
+                {r.movement === "mixed" && r.derived ? "ambiguous" : (r.movement ?? "—")}
+                {r.derived && <span style={{ color: TEXT_SUBTLE }} title="Derived from day-over-day balances (received/withdrawn/adjustment weren't stored yet)"> · derived</span>}
                 {r.reconciles === false && <span style={{ color: FLOW_RELABEL_COLOR }} title="Line items don't reconcile"> ⚠ unreconciled</span>}
                 {r.reconciles == null && r.movement != null && <span style={{ color: TEXT_SUBTLE }} title="Some line items missing"> (partial)</span>}
               </td>
@@ -283,6 +284,12 @@ export default function VaultDossier({ metal, depository, onBack }) {
             </ComposedChart>
           </ResponsiveContainer>
         )}
+        <Caption>
+          Days before {data.flow_history.find((r) => !r.derived)?.report_date ?? "line items began"} are <b>derived</b> from the
+          vault's day-over-day balances: the change in total is exact physical movement; a day where total was flat and
+          registered moved is a relabel; a day where both moved is ambiguous (physical exact, relabel unknown and
+          not charted). Dates on older rows are the day AV stored them, so a day can be off by one.
+        </Caption>
         <div className="comex-legend-list comex-legend-list--horizontal">
           <span className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: FLOW_IN_COLOR }} />Received (up)</span>
           <span className="comex-legend-item"><span className="comex-legend-swatch" style={{ background: FLOW_OUT_COLOR }} />Withdrawn (down)</span>

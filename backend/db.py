@@ -1286,6 +1286,20 @@ def get_depository_history() -> list[dict]:
         return [dict(r) for r in rows]
 
 
+def get_depository_snapshots_with_prev(metal: str) -> list[dict]:
+    """Per-vault daily rows INCLUDING the upstream's own previous-day balances
+    (prev_*). Used to derive day-over-day movement for days that predate
+    comex_vault_flow's line items."""
+    table = "gold_inventory_depository" if metal == "XAU" else "inventory_depository"
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"""SELECT date, depository, registered, eligible, total,
+                       prev_registered, prev_eligible, prev_total
+                FROM {table} ORDER BY date"""
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
 def get_gold_depository_history() -> list[dict]:
     with get_conn() as conn:
         rows = conn.execute(
