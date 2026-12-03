@@ -259,6 +259,51 @@
         "note": "Only accumulates history from whenever this route was first fetched \u2014 no upstream backfill exists."
       },
       {
+        "name": "comex_vault_flow",
+        "fields": [
+          [
+            "metal",
+            "PK part — XAG or XAU (one table serves both metals)"
+          ],
+          [
+            "depository",
+            "PK part — name exactly as metalcharts/CME prints it"
+          ],
+          [
+            "report_date",
+            "PK part — the report's own date (upstream date, never the server clock)"
+          ],
+          [
+            "activity_date",
+            "Day the movement actually happened (upstream activityDate; usually the prior business day)"
+          ],
+          [
+            "reg_/elig_/total_ prev",
+            "Previous-day oz for registered / eligible / total"
+          ],
+          [
+            "*_received",
+            "oz deposited into the vault (physical, in)"
+          ],
+          [
+            "*_withdrawn",
+            "oz that left the vault (physical, out)"
+          ],
+          [
+            "*_net",
+            "Upstream netChange = received − withdrawn"
+          ],
+          [
+            "*_adjustment",
+            "Relabel between registered and eligible; metal stays in the vault (reg and elig adjustments cancel)"
+          ],
+          [
+            "*_today",
+            "Closing oz for that side"
+          ]
+        ]
+      },
+      {
         "name": "volume_oi",
         "fields": [
           [
@@ -331,6 +376,15 @@
           [
             "(mirrors inventory_depository)",
             "Gold per-vault snapshot"
+          ]
+        ]
+      },
+      {
+        "name": "comex_vault_flow",
+        "fields": [
+          [
+            "(shared)",
+            "Same table as the silver card — gold rows have metal = 'XAU'. History accumulates forward only from the first persisted fetch; upstream has no backfill."
           ]
         ]
       },

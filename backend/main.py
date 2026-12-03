@@ -22,6 +22,7 @@ from . import margin_sim
 from . import models
 from . import sources
 from . import stack
+from . import vault_flow
 from . import stack_db
 from .price_instruments import (
     LBMA_BY_METAL,
@@ -174,6 +175,22 @@ async def silver_db_depositories_history():
     return {"success": True, "data": rows}
 
 
+
+
+@api_router.get("/vault-flow/db")
+async def vault_flow_db(
+    metal: str = Query("XAG"),
+    since: str | None = Query(None),
+    depository: str | None = Query(None),
+):
+    """Per-vault line items (received/withdrawn/adjustment) with derived
+    movement classification + reconciliation checks. History accumulates
+    forward only from the first persisted fetch — upstream has no backfill."""
+    metal = metal.upper()
+    if metal not in ("XAG", "XAU"):
+        raise HTTPException(400, "metal must be XAG or XAU")
+    rows = vault_flow.classify_rows(db.get_vault_flow(metal, since=since, depository=depository))
+    return {"success": True, "data": rows}
 
 
 @api_router.get("/silver/db/leverage")

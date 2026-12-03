@@ -570,10 +570,12 @@ async def _fetch_and_persist_silver_history(range: str = "ALL") -> list[dict]:
 
 
 def _depository_rows(raw: list[dict]) -> list[dict]:
-    today = str(date.today())
+    # Keyed on the upstream report `date`, never the server clock: a fetch on
+    # the 3rd serving the 2nd's report must not be filed under the 3rd. A row
+    # with no upstream date is skipped (never manufacture a date key).
     return [
         {
-            "date": today,
+            "date": r["date"],
             "depository": r["depository"],
             "registered": r.get("registered"),
             "eligible": r.get("eligible"),
@@ -583,7 +585,31 @@ def _depository_rows(raw: list[dict]) -> list[dict]:
             "prev_total": r.get("prevTotal"),
         }
         for r in raw
+        if r.get("date")
     ]
+
+
+def _vault_flow_rows(metal: str, raw: list[dict]) -> list[dict]:
+    """Reshape metalcharts' per-depository `flows` block into comex_vault_flow
+    rows. Missing blocks/fields become NULL (a real upstream 0 stays 0 — it
+    means "nothing received", not "unknown")."""
+    out = []
+    for r in raw:
+        if not r.get("date") or not r.get("depository"):
+            continue
+        row = {
+            "metal": metal,
+            "depository": r["depository"],
+            "report_date": r["date"],
+            "activity_date": r.get("activityDate"),
+        }
+        flows = r.get("flows") or {}
+        for prefix, key in db._VAULT_FLOW_SIDES:
+            side = flows.get(key) or {}
+            for f in db._VAULT_FLOW_FIELDS:
+                row[f"{prefix}_{f}"] = side.get(db._VAULT_FLOW_UPSTREAM[f])
+        out.append(row)
+    return out
 
 
 async def _fetch_and_persist_silver_depositories() -> list[dict]:
@@ -595,6 +621,7 @@ async def _fetch_and_persist_silver_depositories() -> list[dict]:
     resp.raise_for_status()
     raw = resp.json().get("data", [])
     db.upsert_depository_rows(_depository_rows(raw))
+    db.upsert_vault_flow_rows(_vault_flow_rows("XAG", raw))
     return raw
 
 
@@ -664,6 +691,7 @@ async def _fetch_and_persist_gold_depositories() -> list[dict]:
     resp.raise_for_status()
     raw = resp.json().get("data", [])
     db.upsert_gold_depository_rows(_depository_rows(raw))
+    db.upsert_vault_flow_rows(_vault_flow_rows("XAU", raw))
     return raw
 
 
@@ -3020,8 +3048,8 @@ def register_sources() -> None:
     slow_tier_fetch_fns: dict[str, tuple] = {
         "comex_silver_history": (_fetch_and_persist_silver_history, ["inventory_aggregate"], "COMEX silver registered/eligible/total, daily."),
         "comex_gold_history": (_fetch_and_persist_gold_history, ["gold_inventory_aggregate"], "COMEX gold registered/eligible/total, daily."),
-        "comex_silver_depositories": (_fetch_and_persist_silver_depositories, ["inventory_depository"], "COMEX silver per-vault snapshot, daily."),
-        "comex_gold_depositories": (_fetch_and_persist_gold_depositories, ["gold_inventory_depository"], "COMEX gold per-vault snapshot, daily."),
+        "comex_silver_depositories": (_fetch_and_persist_silver_depositories, ["inventory_depository", "comex_vault_flow"], "COMEX silver per-vault snapshot, daily."),
+        "comex_gold_depositories": (_fetch_and_persist_gold_depositories, ["gold_inventory_depository", "comex_vault_flow"], "COMEX gold per-vault snapshot, daily."),
         "silver_leverage": (_fetch_and_persist_silver_leverage, ["volume_oi"], "Silver COMEX volume (leverage/OI computed from cot_silver + inventory_aggregate, see db.get_leverage_history)."),
         "gold_leverage": (_fetch_and_persist_gold_leverage, ["gold_volume_oi"], "Gold COMEX volume (leverage/OI computed from cot_gold + gold_inventory_aggregate)."),
         "delivery_notices": (_fetch_and_persist_delivery_ytd, ["delivery_notices"], "COMEX silver daily issued/stopped delivery notices, YTD window."),

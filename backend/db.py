@@ -65,6 +65,17 @@ CREATE TABLE IF NOT EXISTS gold_inventory_depository (
     PRIMARY KEY (date, depository)
 );
 
+CREATE TABLE IF NOT EXISTS comex_vault_flow (
+    metal TEXT NOT NULL,            -- 'XAG' | 'XAU'
+    depository TEXT NOT NULL,       -- exactly as metalcharts/CME prints it
+    report_date TEXT NOT NULL,      -- upstream `date` (the report's date)
+    activity_date TEXT,             -- upstream `activityDate` (day the movement happened)
+    reg_prev REAL, reg_received REAL, reg_withdrawn REAL, reg_net REAL, reg_adjustment REAL, reg_today REAL,
+    elig_prev REAL, elig_received REAL, elig_withdrawn REAL, elig_net REAL, elig_adjustment REAL, elig_today REAL,
+    total_prev REAL, total_received REAL, total_withdrawn REAL, total_net REAL, total_adjustment REAL, total_today REAL,
+    PRIMARY KEY (metal, depository, report_date)
+);
+
 CREATE TABLE IF NOT EXISTS gold_volume_oi (
     date TEXT PRIMARY KEY,
     open_interest REAL,
@@ -962,6 +973,46 @@ def upsert_gold_depository_rows(rows: list[dict]):
                        :prev_registered, :prev_eligible, :prev_total)""",
             rows,
         )
+
+
+_VAULT_FLOW_SIDES = (("reg", "registered"), ("elig", "eligible"), ("total", "total"))
+_VAULT_FLOW_FIELDS = ("prev", "received", "withdrawn", "net", "adjustment", "today")
+_VAULT_FLOW_UPSTREAM = {
+    "prev": "previous", "received": "received", "withdrawn": "withdrawn",
+    "net": "netChange", "adjustment": "adjustment", "today": "today",
+}
+VAULT_FLOW_COLS = ["metal", "depository", "report_date", "activity_date"] + [
+    f"{p}_{f}" for p, _ in _VAULT_FLOW_SIDES for f in _VAULT_FLOW_FIELDS
+]
+
+
+def upsert_vault_flow_rows(rows: list[dict]):
+    """Upsert per-vault line items (received/withdrawn/adjustment). Upsert, not
+    append-only: the same report_date is re-fetched every cycle and the
+    upstream may revise it. Past dates are never touched again because the
+    endpoint only ever serves the latest report."""
+    if not rows:
+        return
+    cols = ", ".join(VAULT_FLOW_COLS)
+    params = ", ".join(f":{c}" for c in VAULT_FLOW_COLS)
+    with get_conn() as conn:
+        conn.executemany(
+            f"INSERT OR REPLACE INTO comex_vault_flow ({cols}) VALUES ({params})", rows
+        )
+
+
+def get_vault_flow(metal: str, since: str | None = None, depository: str | None = None) -> list[dict]:
+    q = f"SELECT {', '.join(VAULT_FLOW_COLS)} FROM comex_vault_flow WHERE metal = ?"
+    args: list = [metal]
+    if since:
+        q += " AND report_date >= ?"
+        args.append(since)
+    if depository:
+        q += " AND depository = ?"
+        args.append(depository)
+    q += " ORDER BY report_date, depository"
+    with get_conn() as conn:
+        return [dict(r) for r in conn.execute(q, args).fetchall()]
 
 
 def get_gold_aggregate_history(limit: int | None = None) -> list[dict]:
