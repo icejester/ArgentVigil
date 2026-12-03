@@ -5,6 +5,7 @@ import {
 } from "recharts";
 import { VAULT_COLORS, TEXT_MUTED, TEXT_SUBTLE } from "./palette";
 import { apiFetch } from "./api_client";
+import { resizeImage } from "./image_resize";
 
 // Stack Tracker (specs/stackTracker-spec.md) — a personal CRUD inventory of
 // physical silver/gold holdings, backed entirely by runtime/stack.db +
@@ -130,8 +131,12 @@ async function deleteJSON(url) {
 
 async function postForm(url, formData) {
   const res = await apiFetch(url, { method: "POST", body: formData });
-  const data = await res.json();
-  if (!res.ok || !data.success) throw new Error(data.detail || `request to ${url} failed`);
+  // A proxy-level rejection (e.g. nginx 413) is an HTML page, not JSON.
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || !data.success) {
+    if (res.status === 413) throw new Error("Photo is too large for the server to accept.");
+    throw new Error((data && data.detail) || `upload failed (${res.status})`);
+  }
   return data.data;
 }
 
@@ -1576,7 +1581,7 @@ function ApplyPhotoForm({ itemIds, onDone, onCancel }) {
     setError(null);
     try {
       const formData = new FormData();
-      formData.append("file", file);
+      formData.append("file", await resizeImage(file));
       if (caption.trim()) formData.append("caption", caption.trim());
       const uploaded = await postForm(`/api/stack/items/${itemIds[0]}/photos`, formData);
       const rest = itemIds.slice(1);
@@ -2106,7 +2111,7 @@ function ItemDetail({ itemId, onBack, knownSeries, knownSubTypes }) {
     setError(null);
     for (const file of files) {
       const formData = new FormData();
-      formData.append("file", file);
+      formData.append("file", await resizeImage(file));
       try {
         await postForm(`/api/stack/items/${itemId}/photos`, formData);
       } catch (err) {
