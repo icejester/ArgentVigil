@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  AreaChart, Area, ComposedChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, Legend,
+  LineChart, Line, ComposedChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, Legend,
 } from "recharts";
 import { apiFetch } from "./api_client";
 import { xTicks, filterBySFWindow, nearestRowDate } from "./date_utils";
@@ -132,25 +132,44 @@ export default function VaultDossier({
   const stock = useMemo(() => {
     const byDate = {};
     for (const r of data?.stock_history || []) {
-      const d = (byDate[r.date] ||= { date: r.date, registered: 0, eligible: 0 });
+      const d = (byDate[r.date] ||= { date: r.date, registered: 0, eligible: 0, total: 0 });
       d.registered += r.registered || 0;
       d.eligible += r.eligible || 0;
+      d.total = d.registered + d.eligible;
     }
     return filterBySFWindow(Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date)), sfWindow, sfCustomStart, sfCustomEnd);
   }, [data, sfWindow, sfCustomStart, sfCustomEnd]);
 
   // Flow history per report date, summed across variants. Withdrawals plot
   // downward; relabel is its own outlined series (signed: below zero = registered → eligible).
-  const flow = useMemo(() => {
+  const [grain, setGrain] = useState("auto");
+  const flowDaily = useMemo(() => {
     const byDate = {};
     for (const r of data?.flow_history || []) {
-      const d = (byDate[r.report_date] ||= { date: r.report_date, received: 0, withdrawn: 0, relabel: 0, known: false });
-      if (r.total_received != null) { d.received += r.total_received; d.known = true; }
+      const d = (byDate[r.report_date] ||= { date: r.report_date, received: 0, withdrawn: 0, relabel: 0 });
+      if (r.total_received != null) d.received += r.total_received;
       if (r.total_withdrawn != null) d.withdrawn -= r.total_withdrawn;
       if (r.reg_adjustment != null) d.relabel += r.reg_adjustment;
     }
     return filterBySFWindow(Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date)), sfWindow, sfCustomStart, sfCustomEnd);
   }, [data, sfWindow, sfCustomStart, sfCustomEnd]);
+  const weekly = grain === "week" || (grain === "auto" && flowDaily.length > 60);
+  const flow = useMemo(() => {
+    let rows = flowDaily;
+    if (weekly) {
+      const byWeek = {};
+      for (const r of flowDaily) {
+        const dt = new Date(r.date + "T00:00:00Z");
+        dt.setUTCDate(dt.getUTCDate() - ((dt.getUTCDay() + 6) % 7));
+        const k = dt.toISOString().slice(0, 10);
+        const w = (byWeek[k] ||= { date: k, received: 0, withdrawn: 0, relabel: 0 });
+        w.received += r.received; w.withdrawn += r.withdrawn; w.relabel += r.relabel;
+      }
+      rows = Object.values(byWeek).sort((a, b) => a.date.localeCompare(b.date));
+    }
+    let cum = 0;
+    return rows.map((r) => { cum += r.received + r.withdrawn; return { ...r, net: r.received + r.withdrawn, cumulative: cum }; });
+  }, [flowDaily, weekly]);
 
   if (error) return <div><button className="comex-range-btn" onClick={onBack}>← Back</button><div className="comex-error">{error}</div></div>;
   if (!data) return <div className="comex-loading">Loading dossier…</div>;
@@ -165,12 +184,15 @@ export default function VaultDossier({
   const stockPin = nearestRowDate(stock, pinnedDate);
   const flowPin = nearestRowDate(flow, pinnedDate);
   const stockFields = [
+    { key: "total", label: "Total", color: "#e6e9f0" },
     { key: "registered", label: "Registered", color: STOCK_REG_COLOR },
     { key: "eligible", label: "Eligible", color: STOCK_ELIG_COLOR },
   ];
   const flowFields = [
     { key: "received", label: "Received", color: FLOW_IN_COLOR },
     { key: "withdrawn", label: "Withdrawn", color: FLOW_OUT_COLOR, fmt: (v) => fmtOz(v == null ? null : Math.abs(v)) },
+    { key: "net", label: "Net physical", color: "#e6e9f0", fmt: fmtSignedOz },
+    { key: "cumulative", label: "Cumulative net physical", color: "#e6e9f0", fmt: fmtSignedOz },
     { key: "relabel", label: "Relabel (negative = registered → eligible)", color: FLOW_RELABEL_COLOR, fmt: fmtSignedOz },
   ];
 
@@ -264,27 +286,34 @@ export default function VaultDossier({
       {/* 5. Stock history */}
       <Section title="Stock history">
         {stock.length < 2 ? <Caption>Not enough persisted days in this window.</Caption> : (
-          <ResponsiveContainer width="100%" height={240}>
-            <AreaChart data={stock} onClick={(st) => st?.activeLabel && onPin?.(st.activeLabel)}>
+          <ResponsiveContainer width="100%" height={280}>
+            <LineChart data={stock} onClick={(st) => st?.activeLabel && onPin?.(st.activeLabel)}>
               <CartesianGrid stroke="#232938" />
               <XAxis dataKey="date" ticks={xTicks(stock, 8)} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
-              <YAxis tickFormatter={(v) => `${(v / 1e6).toFixed(0)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+              <YAxis domain={["auto", "auto"]} tickFormatter={(v) => `${(v / 1e6).toFixed(1)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
               {stockPin && <ReferenceLine x={stockPin} stroke="#e0a84c" strokeDasharray="3 3" />}
               <Tooltip content={<RowTooltipContent rows={stock} fields={stockFields} />} />
-              <Area type="monotone" dataKey="registered" stackId="1" stroke={STOCK_REG_COLOR} fill={STOCK_REG_COLOR} fillOpacity={0.6} isAnimationActive={false} />
-              <Area type="monotone" dataKey="eligible" stackId="1" stroke={STOCK_ELIG_COLOR} fill={STOCK_ELIG_COLOR} fillOpacity={0.5} isAnimationActive={false} />
-            </AreaChart>
+              <Line type="monotone" dataKey="total" stroke="#e6e9f0" strokeWidth={3.5} dot={false} isAnimationActive={false} />
+              <Line type="monotone" dataKey="registered" stroke={STOCK_REG_COLOR} strokeWidth={2.5} dot={false} isAnimationActive={false} />
+              <Line type="monotone" dataKey="eligible" stroke={STOCK_ELIG_COLOR} strokeWidth={2.5} dot={false} isAnimationActive={false} />
+            </LineChart>
           </ResponsiveContainer>
         )}
         {stockPin && <div style={{ marginTop: 4 }}><RowTooltipContent active label={stockPin} rows={stock} fields={stockFields} /></div>}
-        <Caption>Registered + eligible stacked, in ounces. Accumulates from when AV started persisting per-vault data.</Caption>
+        <Caption>Total (white) = registered + eligible, in ounces; the axis zooms to the data so movement is visible. Accumulates from when AV started persisting per-vault data.</Caption>
       </Section>
 
       {/* 6. Flow history */}
       <Section title="Flow history">
+        <div className="comex-range-selector" style={{ marginBottom: 6 }}>
+          {[["auto", "Auto"], ["day", "Daily"], ["week", "Weekly"]].map(([k, l]) => (
+            <button key={k} className={`comex-range-btn${grain === k ? " active" : ""}`} onClick={() => setGrain(k)}>{l}</button>
+          ))}
+          <span style={{ color: TEXT_SUBTLE, fontSize: 12, marginLeft: 8 }}>{weekly ? "bars = weeks (Mon start)" : "bars = report days"}</span>
+        </div>
         {flow.length === 0 ? <Caption>No line items persisted for this vault in this window — they accumulate from the first fetch on.</Caption> : (
           <ResponsiveContainer width="100%" height={240}>
-            <ComposedChart data={flow} stackOffset="sign" onClick={(st) => st?.activeLabel && onPin?.(st.activeLabel)}>
+            <ComposedChart data={flow} stackOffset="sign" barCategoryGap="12%" onClick={(st) => st?.activeLabel && onPin?.(st.activeLabel)}>
               <CartesianGrid stroke="#232938" />
               <XAxis dataKey="date" ticks={xTicks(flow, 8)} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
               <YAxis tickFormatter={(v) => `${(v / 1e6).toFixed(1)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
@@ -298,6 +327,22 @@ export default function VaultDossier({
           </ResponsiveContainer>
         )}
         {flowPin && <div style={{ marginTop: 4 }}><RowTooltipContent active label={flowPin} rows={flow} fields={flowFields} /></div>}
+        {flow.length > 1 && (
+          <>
+            <div style={{ color: TEXT_SUBTLE, fontSize: 12, margin: "10px 0 2px" }}>Cumulative net physical flow over the range (received − withdrawn)</div>
+            <ResponsiveContainer width="100%" height={180}>
+              <LineChart data={flow} onClick={(st) => st?.activeLabel && onPin?.(st.activeLabel)}>
+                <CartesianGrid stroke="#232938" />
+                <XAxis dataKey="date" ticks={xTicks(flow, 8)} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+                <YAxis domain={["auto", "auto"]} tickFormatter={(v) => `${(v / 1e6).toFixed(1)}M`} tick={{ fill: TEXT_MUTED, fontSize: 11 }} />
+                <ReferenceLine y={0} stroke="#5b657b" />
+                {flowPin && <ReferenceLine x={flowPin} stroke="#e0a84c" strokeDasharray="3 3" />}
+                <Tooltip content={<RowTooltipContent rows={flow} fields={flowFields} />} />
+                <Line type="stepAfter" dataKey="cumulative" stroke="#e6e9f0" strokeWidth={3} dot={false} isAnimationActive={false} />
+              </LineChart>
+            </ResponsiveContainer>
+          </>
+        )}
         <Caption>
           Days before {data.flow_history.find((r) => !r.derived)?.report_date ?? "line items began"} are <b>derived</b> from the
           vault's day-over-day balances: the change in total is exact physical movement; a day where total was flat and
