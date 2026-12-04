@@ -1514,23 +1514,6 @@ export default function ComexInventoryDashboard() {
                 pinnedDate={pinnedDate}
                 onPin={handlePin}
               />
-              <details className="collapsible-pane" open>
-                <summary className="collapsible-pane-title">
-                  <ChartStaleness sourceKey={comexMetal === "XAU" ? "comex_gold_depositories" : "comex_silver_depositories"} />
-                  <span>Vault Movement</span>
-                </summary>
-                <div className="collapsible-pane-body">
-                  <VaultMovementPanel metal={comexMetal} onOpenDossier={setDossierVault} />
-                </div>
-              </details>
-              <SystemFlowPanel
-                metal={comexMetal}
-                sfWindow={sfWindow}
-                sfCustomStart={sfCustomStart}
-                sfCustomEnd={sfCustomEnd}
-                pinnedDate={pinnedDate}
-                onPin={handlePin}
-              />
               <details className="collapsible-pane">
                 <summary className="collapsible-pane-title">
                   <ChartStaleness
@@ -1553,6 +1536,23 @@ export default function ComexInventoryDashboard() {
                   />
                 </div>
               </details>
+              <details className="collapsible-pane">
+                <summary className="collapsible-pane-title">
+                  <ChartStaleness sourceKey={comexMetal === "XAU" ? "comex_gold_depositories" : "comex_silver_depositories"} />
+                  <span>Vault Movement</span>
+                </summary>
+                <div className="collapsible-pane-body">
+                  <VaultMovementPanel metal={comexMetal} onOpenDossier={setDossierVault} />
+                </div>
+              </details>
+              <SystemFlowPanel
+                metal={comexMetal}
+                sfWindow={sfWindow}
+                sfCustomStart={sfCustomStart}
+                sfCustomEnd={sfCustomEnd}
+                pinnedDate={pinnedDate}
+                onPin={handlePin}
+              />
               <details className="collapsible-pane">
                 <summary className="collapsible-pane-title">
                   <ChartStaleness sourceKey="delivery_notices" />
@@ -1609,20 +1609,6 @@ export default function ComexInventoryDashboard() {
           </details>
 
           <details className="collapsible-pane">
-            <summary className="collapsible-pane-title">Market Demand</summary>
-            <div className="collapsible-pane-body">
-              <MarketBalancePanel />
-            </div>
-          </details>
-
-          <details className="collapsible-pane">
-            <summary className="collapsible-pane-title">Demand Composition Over Time</summary>
-            <div className="collapsible-pane-body">
-              <DemandCompositionPanel />
-            </div>
-          </details>
-
-          <details className="collapsible-pane">
             <summary className="collapsible-pane-title">
               <ChartStaleness sourceKey={["comex_silver_history", "shfe_silver_history", "pslv"]} />
               <span>Global Context</span>
@@ -1651,6 +1637,20 @@ export default function ComexInventoryDashboard() {
             </summary>
             <div className="collapsible-pane-body">
               <TradeFlowPanel />
+            </div>
+          </details>
+
+          <details className="collapsible-pane">
+            <summary className="collapsible-pane-title">Market Demand</summary>
+            <div className="collapsible-pane-body">
+              <MarketBalancePanel />
+            </div>
+          </details>
+
+          <details className="collapsible-pane">
+            <summary className="collapsible-pane-title">Demand Composition Over Time</summary>
+            <div className="collapsible-pane-body">
+              <DemandCompositionPanel />
             </div>
           </details>
 

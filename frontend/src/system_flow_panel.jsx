@@ -205,7 +205,7 @@ export default function SystemFlowPanel({ metal, sfWindow, sfCustomStart, sfCust
 
   return (
     <div>
-      <details className="collapsible-pane" open>
+      <details className="collapsible-pane">
         <summary className="collapsible-pane-title">
           <ChartStaleness sourceKey={metal === "XAU" ? ["comex_gold_depositories", "gold_delivery_notices"] : ["comex_silver_depositories", "delivery_notices"]} />
           <span>System flow &amp; the delivery sequence</span>
