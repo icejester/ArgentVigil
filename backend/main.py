@@ -1869,6 +1869,39 @@ async def stack_items_bulk_update(body: dict = Body(...)):
     return {"success": True, "data": {"updated": updated}}
 
 
+@api_router.get("/stack/lens/db", response_model=models.StackLensResponse)
+async def stack_lens_db(ids: str | None = Query(None)):
+    """Stack Lens (specs/stack-lens-spec.md): Paid / Melt / Change for every
+    piece and the stack total, in USD, Gold and Silver terms at once.
+    Computed on read from the frozen purchase-date spots and current spot."""
+    id_set = None
+    if ids is not None:
+        try:
+            id_set = {int(x) for x in ids.split(",") if x.strip()}
+        except ValueError:
+            raise HTTPException(400, "ids must be comma-separated integers")
+    return {"success": True, "data": stack.lens_view(id_set)}
+
+
+@api_router.put("/stack/items/{item_id}/spots", response_model=models.StackNullDataResponse)
+async def stack_item_spots_update(item_id: int, body: dict = Body(...)):
+    """Stack Lens Story #1: set/clear one row's frozen purchase-date spots
+    (source defaults to 'manual'). Separate from PUT /items/{id}, which is a
+    full replace and deliberately never touches these columns."""
+    if stack.get_item(item_id) is None:
+        raise HTTPException(404, f"No stack item with id {item_id}")
+    stack.set_item_spots([item_id], body, default_source="manual")
+    return {"success": True, "data": None}
+
+
+@api_router.post("/stack/spots/backfill", response_model=models.StackSpotBackfillResponse)
+async def stack_spots_backfill(dry_run: bool = False):
+    """Stack Lens Story #1: fill blank purchase-date spots from AV's daily
+    closes. Never overwrites a value already set. `?dry_run=true` reports
+    without writing."""
+    return {"success": True, "data": stack.backfill_purchase_spots(dry_run=dry_run)}
+
+
 @api_router.delete("/stack/items/{item_id}", response_model=models.StackNullDataResponse)
 async def stack_items_delete(item_id: int):
     stack.delete_item(item_id)

@@ -184,6 +184,12 @@ class StackItem(BaseModel):
     numismatic_value: float | None = None
     numismatic_value_as_of: str | None = None
     numismatic_notes: str | None = None
+    gold_spot_at_purchase: float | None = None
+    silver_spot_at_purchase: float | None = None
+    gold_spot_source: str | None = None
+    silver_spot_source: str | None = None
+    gold_spot_price_date: str | None = None
+    silver_spot_price_date: str | None = None
     created_at: str
     updated_at: str
     photo_count: int = 0
@@ -385,6 +391,29 @@ class StackBulkCreateResponse(BaseModel):
 class StackBulkUpdateResponse(BaseModel):
     success: bool
     data: BulkUpdateResult
+
+
+class SpotBackfillResult(BaseModel):
+    filled: int
+    already_set: int
+    no_purchase_date: int
+    no_close_available: int
+    items_updated: int
+    dry_run: bool
+
+
+class StackSpotBackfillResponse(BaseModel):
+    success: bool
+    data: SpotBackfillResult
+
+
+class StackLensResponse(BaseModel):
+    """Stack Lens read-model (stack-lens-spec.md): gsr/spot, per-lens rows and
+    totals, the lens-eligible pieces, and what was excluded. Shape is nested
+    and lens-keyed, so it is typed loosely here and pinned by tests."""
+
+    success: bool
+    data: dict
 
 
 class StackNullDataResponse(BaseModel):

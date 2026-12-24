@@ -133,6 +133,7 @@ def create_item(fields: dict) -> int:
     """Plain single-item create — count is a genuine multiplier,
     purchase_price is total-for-this-row's count. lot_id stays NULL."""
     _validate_item_fields(fields)
+    _spot_updates(fields, "captured")  # reject a bad spot before inserting
     row = {col: fields.get(col) for col in _ITEM_COLUMNS}
     row["count"] = row.get("count") or 1
     row["lot_id"] = None
@@ -142,7 +143,9 @@ def create_item(fields: dict) -> int:
                 VALUES ({", ".join(":" + c for c in _ITEM_COLUMNS)})""",
             row,
         )
-        return cur.lastrowid
+        new_id = cur.lastrowid
+    set_item_spots([new_id], fields, default_source="captured")
+    return new_id
 
 
 def create_bulk(fields: dict) -> list[int]:
@@ -158,6 +161,7 @@ def create_bulk(fields: dict) -> list[int]:
 
     shared = {col: fields.get(col) for col in _ITEM_COLUMNS}
     _validate_item_fields(shared)
+    _spot_updates(fields, "captured")  # reject a bad spot before inserting
     lot_id = uuid.uuid4().hex
 
     ids = []
@@ -173,6 +177,7 @@ def create_bulk(fields: dict) -> list[int]:
                 row,
             )
             ids.append(cur.lastrowid)
+    set_item_spots(ids, fields, default_source="captured")
     return ids
 
 
@@ -291,6 +296,112 @@ def list_items() -> list[dict]:
     return items
 
 
+# --- Purchase-date spots (specs/stack-lens-spec.md Story #1) ---------------
+
+SPOT_SOURCES = ("captured", "daily_close", "manual")
+_SPOT_METALS = ("gold", "silver")
+_DAILY_CLOSE_INSTRUMENT = {"gold": "XAU_YAHOO_DAILY_CLOSE", "silver": "XAG_YAHOO_DAILY_CLOSE"}
+
+
+def _spot_updates(fields: dict, default_source: str) -> dict:
+    """Validate and shape the spot columns to write (see set_item_spots).
+    Split out so create paths can reject a bad value BEFORE inserting a row.
+
+    A metal is touched only if its `{metal}_spot_at_purchase` key is present
+    in `fields`; a present None clears that metal's value, source and price
+    date together (nulls-over-zeros: never a 0, never a half-set trio).
+    Source defaults to `default_source`; price_date defaults to today for
+    'captured' and stays NULL otherwise unless the caller supplies it."""
+    sets: dict[str, object] = {}
+    for metal in _SPOT_METALS:
+        key = f"{metal}_spot_at_purchase"
+        if key not in fields:
+            continue
+        value = fields[key]
+        if value is None or value == "":
+            sets[key] = sets[f"{metal}_spot_source"] = sets[f"{metal}_spot_price_date"] = None
+            continue
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"{key} must be a number")
+        if value <= 0:
+            raise HTTPException(400, f"{key} must be positive")
+        source = fields.get(f"{metal}_spot_source") or default_source
+        if source not in SPOT_SOURCES:
+            raise HTTPException(400, f"{metal}_spot_source must be one of {SPOT_SOURCES}")
+        price_date = fields.get(f"{metal}_spot_price_date")
+        if price_date is None and source == "captured":
+            price_date = datetime.now(timezone.utc).date().isoformat()
+        sets[key] = value
+        sets[f"{metal}_spot_source"] = source
+        sets[f"{metal}_spot_price_date"] = price_date
+    return sets
+
+
+def set_item_spots(item_ids: list[int], fields: dict, default_source: str = "manual") -> int:
+    """Write frozen purchase-date spot(s) for the given rows. This and the
+    backfill are the only writers; neither goes through update_item's
+    full-replace, so an ordinary edit can't blank them."""
+    sets = _spot_updates(fields, default_source)
+    if not sets or not item_ids:
+        return 0
+    assignments = ", ".join(f"{c} = ?" for c in sets)
+    with stack_db.get_conn() as conn:
+        cur = conn.executemany(
+            f"UPDATE stack_items SET {assignments}, updated_at = datetime('now') WHERE id = ?",
+            [(*sets.values(), i) for i in item_ids],
+        )
+        return cur.rowcount
+
+
+def backfill_purchase_spots(dry_run: bool = False) -> dict:
+    """One-time backfill from AV's real daily closes (settlement_price's
+    XAG/XAU_YAHOO_DAILY_CLOSE). Only ever fills a metal whose
+    spot_at_purchase is NULL — a 'captured' or 'manual' value (or an
+    earlier backfill) is never touched. Uses the most recent close on or
+    before purchase_date (weekends/holidays) and stores the date actually
+    used. No close on or before the date, or no purchase_date at all,
+    leaves the metal blank for manual entry. `dry_run` reports what would
+    change without writing."""
+    import bisect
+
+    series = {}
+    for metal, instrument in _DAILY_CLOSE_INSTRUMENT.items():
+        rows = [r for r in main_db.get_settlement_price_series(instrument) if r.get("price") is not None]
+        series[metal] = ([r["date"] for r in rows], {r["date"]: r["price"] for r in rows})
+
+    summary = {"filled": 0, "already_set": 0, "no_purchase_date": 0, "no_close_available": 0, "items_updated": 0}
+    writes: list[tuple[int, dict]] = []
+    for item in list_items():
+        if not item.get("purchase_date"):
+            summary["no_purchase_date"] += 1
+            continue
+        patch: dict = {}
+        for metal in _SPOT_METALS:
+            if item.get(f"{metal}_spot_at_purchase") is not None:
+                summary["already_set"] += 1
+                continue
+            dates, closes = series[metal]
+            idx = bisect.bisect_right(dates, item["purchase_date"])
+            if not idx:
+                summary["no_close_available"] += 1
+                continue
+            used = dates[idx - 1]
+            patch[f"{metal}_spot_at_purchase"] = closes[used]
+            patch[f"{metal}_spot_source"] = "daily_close"
+            patch[f"{metal}_spot_price_date"] = used
+            summary["filled"] += 1
+        if patch:
+            writes.append((item["id"], patch))
+    summary["items_updated"] = len(writes)
+    if not dry_run:
+        for item_id, patch in writes:
+            set_item_spots([item_id], patch, default_source="daily_close")
+    summary["dry_run"] = dry_run
+    return summary
+
+
 def delete_item(item_id: int):
     if get_item(item_id) is None:
         raise HTTPException(404, f"No stack item with id {item_id}")
@@ -387,6 +498,118 @@ def list_items_with_valuation() -> list[dict]:
     for item in items:
         item.update(compute_valuation(item, spot))
     return items
+
+
+# --- Stack Lens (specs/stack-lens-spec.md Stories #2-#4) --------------------
+# Everything here is computed on read; only the frozen purchase-date spots
+# (above) are stored. Paid uses purchase-date prices, Melt uses current
+# prices (Rule A); each piece is converted, then summed (Rule B); a missing
+# input is None, never 0 (Rule C).
+
+LENSES = ("usd", "gold", "silver")
+
+
+def _pct_rounded(change: float | None) -> float | None:
+    return None if change is None else round(change * 100, 1)
+
+
+def _color_for(change: float | None, own_metal: bool, has_paid: bool) -> str | None:
+    """Melt color per Story #4. Own-metal wins first; then no Paid; then a
+    change that rounds to 0.0%; else the sign. Decided from the ROUNDED
+    percent so the color never disagrees with the printed sign."""
+    if own_metal or not has_paid:
+        return None
+    pct = _pct_rounded(change)
+    if pct is None or pct == 0:
+        return None
+    return "positive" if pct > 0 else "negative"
+
+
+def compute_lens(pieces: list[dict], spot: dict) -> dict:
+    """Pure: `pieces` are dicts with metal ('silver'|'gold'), fine_oz,
+    paid_usd and {gold,silver}_spot_at_purchase; `spot` is
+    {'gold': x|None, 'silver': y|None}. Returns all three lenses at once so
+    the toggle needs no refetch."""
+    now = {"usd": 1.0, "gold": spot.get("gold"), "silver": spot.get("silver")}
+    gsr = (spot["gold"] / spot["silver"]) if spot.get("gold") and spot.get("silver") else None
+    out = {"gsr": gsr, "spot": {"gold": spot.get("gold"), "silver": spot.get("silver")}, "lenses": {}}
+
+    for lens in LENSES:
+        rows, melt_total = [], 0.0
+        melt_missing = False
+        for p in pieces:
+            own = lens == p["metal"]
+            spot_metal_now = spot.get(p["metal"])
+            melt_usd = p["fine_oz"] * spot_metal_now if p.get("fine_oz") is not None and spot_metal_now else None
+            div_now = now[lens]
+            melt = melt_usd / div_now if melt_usd is not None and div_now else None
+
+            paid_usd = p.get("paid_usd")
+            div_then = 1.0 if lens == "usd" else p.get(f"{lens}_spot_at_purchase")
+            paid = paid_usd / div_then if paid_usd is not None and div_then else None
+
+            change = melt / paid - 1 if melt is not None and paid else None
+            rows.append({
+                "id": p["id"], "paid": paid, "melt": melt, "change_pct": _pct_rounded(change),
+                "melt_color": _color_for(change, own, paid is not None),
+                "approx": lens != "usd" and p.get(f"{lens}_spot_source") == "daily_close",
+            })
+            if melt is None:
+                melt_missing = True
+            else:
+                melt_total += melt
+
+        # Story #3: Change compares Paid with the melt of THOSE SAME pieces.
+        with_paid = [(p, r) for p, r in zip(pieces, rows) if r["paid"] is not None and r["melt"] is not None]
+        paid_total = sum(r["paid"] for _, r in with_paid) if with_paid else None
+        matched_melt = sum(r["melt"] for _, r in with_paid) if with_paid else None
+        total_change = matched_melt / paid_total - 1 if paid_total else None
+        all_own = bool(with_paid) and all(p["metal"] == lens for p, _ in with_paid)
+        out["lenses"][lens] = {
+            "rows": rows,
+            "total": {
+                "melt": None if (melt_missing or not rows) else melt_total,
+                "paid": paid_total,
+                "change_pct": _pct_rounded(total_change),
+                "melt_color": _color_for(total_change, all_own, paid_total is not None),
+                "pieces_with_paid": len(with_paid),
+                "pieces_total": len(pieces),
+            },
+        }
+    return out
+
+
+def lens_view(ids: set[int] | None = None) -> dict:
+    """Real stack -> compute_lens. Bimetallic rows (no single metal) and rows
+    with no resolvable weight are left out of the lenses and reported. `ids`
+    (optional) restricts to those rows so the Stack tab's filters carry
+    through: totals must come from the pieces actually shown (Rule B)."""
+    spot = _spot_prices()
+    pieces, excluded = [], {"bimetallic": 0, "no_weight": 0}
+    for item in list_items():
+        if ids is not None and item["id"] not in ids:
+            continue
+        if item["metal"] not in ("silver", "gold"):
+            excluded["bimetallic"] += 1
+            continue
+        silver_oz, gold_oz = _total_weight_oz(item)
+        fine_oz = silver_oz if item["metal"] == "silver" else gold_oz
+        if not fine_oz:
+            excluded["no_weight"] += 1
+            continue
+        pieces.append({
+            "id": item["id"], "description": item["description"], "metal": item["metal"],
+            "form": item["form"], "purchase_date": item["purchase_date"], "fine_oz": fine_oz,
+            "paid_usd": item["purchase_price"],
+            "gold_spot_at_purchase": item["gold_spot_at_purchase"],
+            "silver_spot_at_purchase": item["silver_spot_at_purchase"],
+            "gold_spot_source": item["gold_spot_source"],
+            "silver_spot_source": item["silver_spot_source"],
+        })
+    result = compute_lens(pieces, spot)
+    result["pieces"] = [{k: p[k] for k in ("id", "description", "metal", "form", "purchase_date", "fine_oz")} for p in pieces]
+    result["excluded"] = excluded
+    return result
 
 
 def _summarize_group(group_items: list[dict]) -> dict:

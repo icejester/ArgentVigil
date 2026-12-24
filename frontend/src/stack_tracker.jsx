@@ -6,6 +6,10 @@ import {
 import { VAULT_COLORS, TEXT_MUTED, TEXT_SUBTLE } from "./palette";
 import { apiFetch } from "./api_client";
 import { resizeImage } from "./image_resize";
+import {
+  LensBar, useLens, lensRow, lensGroupTotals,
+  fmtLensAmount, fmtLensChange, lensMeltStyle,
+} from "./stack_lens";
 
 // Stack Tracker (specs/stackTracker-spec.md) — a personal CRUD inventory of
 // physical silver/gold holdings, backed entirely by runtime/stack.db +
@@ -484,6 +488,13 @@ export default function StackTracker() {
       (photoFilter === "all" || (photoFilter === "has" ? i.photo_count > 0 : !i.photo_count))
   );
 
+  // Stack Lens: one toggle re-denominates the table's own Paid / Melt /
+  // Change columns (specs/stack-lens-spec.md). Always opens in USD.
+  const [lens, setLens] = useState("usd");
+  const [lensGrams, setLensGrams] = useState(false);
+  const lensState = useLens(filteredItems.map((i) => i.id), items.length, items);
+  const lensCtx = { state: lensState, lens, grams: lensGrams };
+
   return (
     <div className="app-shell">
       <details className="collapsible-pane" open>
@@ -494,6 +505,7 @@ export default function StackTracker() {
           {view === "list" && (
             <div>
               <SummaryStrip summary={summary} />
+              <LensBar lensState={lensState} lens={lens} setLens={setLens} grams={lensGrams} setGrams={setLensGrams} onBackfilled={refresh} />
               <div className="research-input-row" style={{ margin: "12px 0", flexWrap: "wrap" }}>
                 <button type="button" onClick={() => setView("add")}>+ Add</button>
                 <label className="form-inline-label">
@@ -546,12 +558,13 @@ export default function StackTracker() {
               </div>
 
               {groupBy === "none" && (
-                <ItemList items={filteredItems} error={listError} onOpen={openItem} onBulkUpdated={refresh} knownSeries={knownSeriesNames} knownSubTypes={knownSubTypeNames} />
+                <ItemList lensCtx={lensCtx} items={filteredItems} error={listError} onOpen={openItem} onBulkUpdated={refresh} knownSeries={knownSeriesNames} knownSubTypes={knownSubTypeNames} />
               )}
 
               {/* Level 1: top-level groups (Date/Series/Metal/Form). */}
               {groupBy !== "none" && !activeSeriesGroupIds && !activeGroupIds && (
                 <GroupList
+                  lensCtx={lensCtx}
                   groups={groupItemsBy(filteredItems, groupBy)}
                   error={listError}
                   onOpenGroup={handleOpenGroup}
@@ -567,6 +580,7 @@ export default function StackTracker() {
                   <button type="button" onClick={backToSeriesGroups}>← Back to series groups</button>
                   <div className="comex-panel-note" style={{ margin: "4px 0" }}>{activeSeriesLabel}</div>
                   <GroupList
+                    lensCtx={lensCtx}
                     groups={groupItemsBy(filteredItems.filter((i) => activeSeriesGroupIds.includes(i.id)), "sub_type")}
                     error={listError}
                     onOpenGroup={(g) => setActiveGroupIds(g.item_ids)}
@@ -584,6 +598,7 @@ export default function StackTracker() {
                     ← Back to {activeSeriesGroupIds ? activeSeriesLabel : GROUP_BY_OPTIONS.find((o) => o.key === groupBy)?.label.toLowerCase()}
                   </button>
                   <ItemList
+                    lensCtx={lensCtx}
                     items={filteredItems.filter((i) => activeGroupIds.includes(i.id))}
                     error={listError}
                     onOpen={openItem}
@@ -1357,9 +1372,17 @@ function GroupCountCell({ totalCount, byMetalForm }) {
 // Shared table for both Grouped by date and Grouped by series — each row
 // shows only the aggregate (count/oz/value) until clicked, per the user's
 // "I only want to see the aggregate when I first open the tab."
-function GroupList({ groups, error, onOpenGroup }) {
+function GroupList({ groups, error, onOpenGroup, lensCtx }) {
   const { sortKey, sortDir, toggleSort, sorted } = useSort("label", "asc");
-  const rows = sorted(groups, (g, key) => g[key]);
+  const lensOn = !!lensCtx?.state?.data;
+  const lensOf = (g) => (lensOn ? lensGroupTotals(g.item_ids, lensCtx.state, lensCtx.lens) : null);
+  const fmt = (v) => fmtLensAmount(v, lensCtx?.lens, lensCtx?.grams);
+  const rows = sorted(groups, (g, key) => {
+    if (key === "lens_paid") return lensOf(g)?.paid;
+    if (key === "lens_melt") return lensOf(g)?.melt;
+    if (key === "lens_change") return lensOf(g)?.change_pct;
+    return g[key];
+  });
 
   return (
     <div>
@@ -1374,18 +1397,37 @@ function GroupList({ groups, error, onOpenGroup }) {
                 <SortTh label="Group" sortKeyName="label" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                 <SortTh label="Count" sortKeyName="total_count" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} className="right" />
                 <SortTh label="Total oz" sortKeyName="total_weight_oz" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} className="right" />
-                <SortTh label="Melt value" sortKeyName="total_melt_value" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} className="right" />
+                {lensOn ? (
+                  <>
+                    <SortTh label="Paid" sortKeyName="lens_paid" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} className="right" />
+                    <SortTh label="Melt at spot" sortKeyName="lens_melt" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} className="right" />
+                    <SortTh label="Change" sortKeyName="lens_change" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} className="right" />
+                  </>
+                ) : (
+                  <SortTh label="Melt value" sortKeyName="total_melt_value" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} className="right" />
+                )}
               </tr>
             </thead>
             <tbody>
-              {rows.map((g) => (
-                <tr key={g.label} onClick={() => onOpenGroup(g)} style={{ cursor: "pointer" }}>
-                  <td>{g.label}</td>
-                  <td className="right"><GroupCountCell totalCount={g.total_count} byMetalForm={g.by_metal_form} /></td>
-                  <td className="right">{fmtOzBare(g.total_weight_oz)}</td>
-                  <td className="right">{fmtUsd(g.total_melt_value)}</td>
-                </tr>
-              ))}
+              {rows.map((g) => {
+                const lt = lensOf(g);
+                return (
+                  <tr key={g.label} onClick={() => onOpenGroup(g)} style={{ cursor: "pointer" }}>
+                    <td>{g.label}</td>
+                    <td className="right"><GroupCountCell totalCount={g.total_count} byMetalForm={g.by_metal_form} /></td>
+                    <td className="right">{fmtOzBare(g.total_weight_oz)}</td>
+                    {lensOn ? (
+                      <>
+                        <td className="right">{lt?.approx && lt.paid !== null ? "≈ " : ""}{fmt(lt?.paid)}</td>
+                        <td className="right" style={lensMeltStyle(lt?.melt_color)}>{fmt(lt?.melt)}</td>
+                        <td className="right">{lt?.approx && lt.change_pct !== null ? "≈ " : ""}{fmtLensChange(lt?.change_pct)}</td>
+                      </>
+                    ) : (
+                      <td className="right">{fmtUsd(g.total_melt_value)}</td>
+                    )}
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -1400,14 +1442,23 @@ function GroupList({ groups, error, onOpenGroup }) {
 // BULK_UPDATE_FIELDS) to every selected row at once. e.g. select the 12
 // rows from the 1/29 order, set series="Canadian Maple Leaf" + mint_year
 // once, apply to all 12 — date/price/count stay per-row, untouched.
-function ItemList({ items, error, onOpen, onBulkUpdated, knownSeries, knownSubTypes }) {
+function ItemList({ items, error, onOpen, onBulkUpdated, knownSeries, knownSubTypes, lensCtx }) {
   const [selected, setSelected] = useState(() => new Set());
   const [bulkEditing, setBulkEditing] = useState(false);
   const [applyingPhoto, setApplyingPhoto] = useState(false);
   const [lightboxPath, setLightboxPath] = useState(null);
   const { sortKey, sortDir, toggleSort, sorted } = useSort("purchase_date", "desc");
 
-  const itemAccessor = (item, key) => (key === "series" ? item.series || item.description : item[key]);
+  const lensOn = !!lensCtx?.state?.data;
+  const lensOf = (item) => (lensOn ? lensRow(lensCtx.state, lensCtx.lens, item.id) : undefined);
+  const fmt = (v) => fmtLensAmount(v, lensCtx?.lens, lensCtx?.grams);
+  const itemAccessor = (item, key) => {
+    if (key === "series") return item.series || item.description;
+    if (key === "lens_paid") return lensOf(item)?.paid;
+    if (key === "lens_melt") return lensOf(item)?.melt;
+    if (key === "lens_change") return lensOf(item)?.change_pct;
+    return item[key];
+  };
   const rows = sorted(items, itemAccessor);
 
   const allSelected = items.length > 0 && items.every((i) => selected.has(i.id));
@@ -1479,8 +1530,18 @@ function ItemList({ items, error, onOpen, onBulkUpdated, knownSeries, knownSubTy
                   <SortTh label="Series" sortKeyName="series" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                   <SortTh label="Group" sortKeyName="sub_type" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                   <SortTh label="Weight" sortKeyName="total_weight_oz" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} className="right" />
-                  <SortTh label="Price paid" sortKeyName="purchase_price" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} className="right" />
-                  <SortTh label="Melt value" sortKeyName="melt_value" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} className="right" />
+                  {lensOn ? (
+                    <>
+                      <SortTh label="Paid" sortKeyName="lens_paid" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} className="right" />
+                      <SortTh label="Melt at spot" sortKeyName="lens_melt" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} className="right" />
+                      <SortTh label="Change" sortKeyName="lens_change" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} className="right" />
+                    </>
+                  ) : (
+                    <>
+                      <SortTh label="Price paid" sortKeyName="purchase_price" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} className="right" />
+                      <SortTh label="Melt value" sortKeyName="melt_value" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} className="right" />
+                    </>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -1527,15 +1588,30 @@ function ItemList({ items, error, onOpen, onBulkUpdated, knownSeries, knownSubTy
                     <td>{item.series || item.description}</td>
                     <td>{item.sub_type || "—"}</td>
                     <td className="right">{fmtOzBare(item.total_weight_oz)}</td>
-                    <td className="right">{fmtUsd(item.purchase_price)}</td>
-                    <td className="right">
-                      {fmtUsd(item.melt_value)}
-                      {item.unrealized_gain !== null && item.unrealized_gain !== undefined && (
-                        <span style={{ color: item.unrealized_gain >= 0 ? "#4caf76" : "#e05252", marginLeft: 4 }}>
-                          ({item.unrealized_gain >= 0 ? "+" : "-"}{fmtUsd(Math.abs(item.unrealized_gain))})
-                        </span>
-                      )}
-                    </td>
+                    {lensOn ? (
+                      (() => {
+                        const lr = lensOf(item);
+                        return (
+                          <>
+                            <td className="right">{lr?.approx && lr.paid !== null ? "≈ " : ""}{fmt(lr?.paid)}</td>
+                            <td className="right" style={lensMeltStyle(lr?.melt_color)}>{fmt(lr?.melt)}</td>
+                            <td className="right">{lr?.approx && lr.change_pct !== null ? "≈ " : ""}{fmtLensChange(lr?.change_pct)}</td>
+                          </>
+                        );
+                      })()
+                    ) : (
+                      <>
+                        <td className="right">{fmtUsd(item.purchase_price)}</td>
+                        <td className="right">
+                          {fmtUsd(item.melt_value)}
+                          {item.unrealized_gain !== null && item.unrealized_gain !== undefined && (
+                            <span style={{ color: item.unrealized_gain >= 0 ? "#4caf76" : "#e05252", marginLeft: 4 }}>
+                              ({item.unrealized_gain >= 0 ? "+" : "-"}{fmtUsd(Math.abs(item.unrealized_gain))})
+                            </span>
+                          )}
+                        </td>
+                      </>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -1889,6 +1965,29 @@ function AddForm({ onDone, onCancel, knownSeries, knownSubTypes }) {
   const [error, setError] = useState(null);
   const [saving, setSaving] = useState(false);
 
+  // Stack Lens Story #1: both metals' spot at purchase, frozen on save.
+  // Pre-filled from current spot ONLY when the purchase is entered as today
+  // (blank date counts as today); a past date is left blank so the daily-close
+  // backfill supplies it — current spot would be the wrong number for it.
+  // `spotEdited` flips a value from 'captured' to 'manual'.
+  const [currentSpot, setCurrentSpot] = useState(null); // {gold, silver}
+  const [spots, setSpots] = useState({ gold: "", silver: "" });
+  const [spotEdited, setSpotEdited] = useState({ gold: false, silver: false });
+  useEffect(() => {
+    getJSON("/api/prices/db")
+      .then((d) => setCurrentSpot({ gold: d?.XAU?.price ?? null, silver: d?.XAG?.price ?? null }))
+      .catch(() => setCurrentSpot({ gold: null, silver: null }));
+  }, []);
+  const today = new Date().toISOString().slice(0, 10);
+  const enteredAsToday = !state.purchase_date || state.purchase_date === today;
+  useEffect(() => {
+    if (!currentSpot) return;
+    setSpots((prev) => ({
+      gold: spotEdited.gold ? prev.gold : enteredAsToday && currentSpot.gold ? String(currentSpot.gold) : "",
+      silver: spotEdited.silver ? prev.silver : enteredAsToday && currentSpot.silver ? String(currentSpot.silver) : "",
+    }));
+  }, [currentSpot, enteredAsToday]); // eslint-disable-line react-hooks/exhaustive-deps
+
   function setField(key, value) {
     setState((prev) => ({ ...prev, [key]: value }));
   }
@@ -1908,6 +2007,12 @@ function AddForm({ onDone, onCancel, knownSeries, knownSubTypes }) {
         unit_weight_oz: unitWeightOzFromState(state),
         purchase_date: state.purchase_date || null,
       };
+      for (const m of ["gold", "silver"]) {
+        if (spots[m] !== "") {
+          shared[`${m}_spot_at_purchase`] = parseFloat(spots[m]);
+          shared[`${m}_spot_source`] = spotEdited[m] ? "manual" : "captured";
+        }
+      }
       if (quantity <= 1) {
         await postJSON("/api/stack/items", { ...shared, count: 1, purchase_price: state.purchase_price ? parseFloat(state.purchase_price) : null });
       } else {
@@ -1920,6 +2025,11 @@ function AddForm({ onDone, onCancel, knownSeries, knownSubTypes }) {
           quantity,
           unit_price: totalPrice !== null ? totalPrice / quantity : null,
         });
+      }
+      // A past-dated purchase has no pre-filled spot: fill it now from that
+      // day's close (idempotent; only blanks are touched, never a manual value).
+      if (spots.gold === "" || spots.silver === "") {
+        await postJSON("/api/stack/spots/backfill").catch(() => {});
       }
       onDone();
     } catch (err) {
@@ -1937,6 +2047,25 @@ function AddForm({ onDone, onCancel, knownSeries, knownSubTypes }) {
         count — e.g. "7, 2013 Canadian Maple Leaf" becomes 7 separate rows you can track individually.
       </div>
       <MinimalFieldsInputs state={state} setField={setField} knownSeries={knownSeries} knownSubTypes={knownSubTypes} />
+      <div className="research-input-row">
+        {["gold", "silver"].map((m) => (
+          <label key={m} className="form-inline-label">
+            {m === "gold" ? "Gold" : "Silver"} spot at purchase ($/oz)
+            <input
+              className="research-input" type="number" step="0.01" min="0" value={spots[m]}
+              placeholder={enteredAsToday ? "" : "blank → that day's close"}
+              onChange={(e) => {
+                setSpots((p) => ({ ...p, [m]: e.target.value }));
+                setSpotEdited((p) => ({ ...p, [m]: true }));
+              }}
+            />
+          </label>
+        ))}
+      </div>
+      <div className="comex-panel-note">
+        Used by the Gold/Silver lens. Pre-filled from today's spot when the purchase is today; edit it if you know the
+        price you actually got. For an earlier date, leave it blank and it's filled from that day's close (marked ≈).
+      </div>
       {error && <div className="comex-panel-note">{error}</div>}
       <div className="research-input-row">
         <button type="submit" disabled={saving}>{saving ? "Saving…" : "Save"}</button>
@@ -2000,6 +2129,8 @@ function ItemDetail({ itemId, onBack, knownSeries, knownSubTypes }) {
   const [numismaticValue, setNumismaticValue] = useState("");
   const [numismaticValueAsOf, setNumismaticValueAsOf] = useState("");
   const [numismaticNotes, setNumismaticNotes] = useState("");
+  const [goldSpot, setGoldSpot] = useState("");
+  const [silverSpot, setSilverSpot] = useState("");
   const [error, setError] = useState(null);
   const [saving, setSaving] = useState(false);
   const [linkUrl, setLinkUrl] = useState("");
@@ -2031,6 +2162,8 @@ function ItemDetail({ itemId, onBack, knownSeries, knownSubTypes }) {
         setNumismaticValue(data.numismatic_value !== null && data.numismatic_value !== undefined ? String(data.numismatic_value) : "");
         setNumismaticValueAsOf(data.numismatic_value_as_of || "");
         setNumismaticNotes(data.numismatic_notes || "");
+        setGoldSpot(data.gold_spot_at_purchase != null ? String(data.gold_spot_at_purchase) : "");
+        setSilverSpot(data.silver_spot_at_purchase != null ? String(data.silver_spot_at_purchase) : "");
       })
       .catch((err) => setError(err.message));
   }, [itemId]);
@@ -2065,6 +2198,19 @@ function ItemDetail({ itemId, onBack, knownSeries, knownSubTypes }) {
         numismatic_value_as_of: numismaticValueAsOf || null,
         numismatic_notes: numismaticNotes || null,
       });
+      // Purchase-date spots are written by their own route (PUT /items/{id}
+      // is a full replace that never touches them). Only a changed value is
+      // sent; a changed value becomes source 'manual', a cleared one is NULL.
+      const spotPatch = {};
+      for (const [m, val] of [["gold", goldSpot], ["silver", silverSpot]]) {
+        const before = item?.[`${m}_spot_at_purchase`];
+        const beforeStr = before != null ? String(before) : "";
+        if (val !== beforeStr) {
+          spotPatch[`${m}_spot_at_purchase`] = val === "" ? null : parseFloat(val);
+          if (val !== "") spotPatch[`${m}_spot_source`] = "manual";
+        }
+      }
+      if (Object.keys(spotPatch).length) await putJSON(`/api/stack/items/${itemId}/spots`, spotPatch);
       refresh();
     } catch (err) {
       setError(err.message);
@@ -2229,6 +2375,22 @@ function ItemDetail({ itemId, onBack, knownSeries, knownSubTypes }) {
           <FormField label="Premium paid ($)">
             <input className="research-input" type="number" step="0.01" value={premiumPaid} onChange={(e) => setPremiumPaid(e.target.value)} />
           </FormField>
+        </div>
+        <div className="research-input-row">
+          {[["gold", "Gold", goldSpot, setGoldSpot], ["silver", "Silver", silverSpot, setSilverSpot]].map(([m, label, val, set]) => (
+            <FormField key={m} label={`${label} spot at purchase ($/oz)`}>
+              <input className="research-input" type="number" step="0.01" min="0" value={val} onChange={(e) => set(e.target.value)} />
+              <div className="comex-panel-note">
+                {item?.[`${m}_spot_source`] === "daily_close"
+                  ? `≈ approximate — close of ${item[`${m}_spot_price_date`]}`
+                  : item?.[`${m}_spot_source`] === "captured"
+                    ? `captured ${item[`${m}_spot_price_date`] || ""}`
+                    : item?.[`${m}_spot_source`] === "manual"
+                      ? "entered by hand"
+                      : "blank — used by the Stack Lens"}
+              </div>
+            </FormField>
+          ))}
         </div>
 
         <div className="comex-panel-note" style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: "0.06em", margin: "16px 0 4px" }}>
