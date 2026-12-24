@@ -32,13 +32,16 @@ export function lensGroupTotals(ids, lensState, lens) {
   const melt = rows.some((r) => dash(r.melt)) ? null : rows.reduce((s, r) => s + r.melt, 0);
   const withPaid = rows.filter((r) => !dash(r.paid) && !dash(r.melt));
   const paid = withPaid.length ? withPaid.reduce((s, r) => s + r.paid, 0) : null;
+  // Price paid is always shown in cash: sum of the dollars actually paid.
+  const usdRows = rows.filter((r) => !dash(r.paid_usd));
+  const paid_usd = usdRows.length ? usdRows.reduce((s, r) => s + r.paid_usd, 0) : null;
   const matched = withPaid.reduce((s, r) => s + r.melt, 0);
   const change = paid ? Math.round((matched / paid - 1) * 1000) / 10 : null;
   const allOwn = withPaid.length > 0 && withPaid.every((r) => lensState.metalById.get(r.id) === lens);
   let color = null;
   if (!allOwn && paid !== null && change !== null && change !== 0) color = change > 0 ? "positive" : "negative";
   return {
-    paid, melt, change_pct: change, melt_color: color,
+    paid, paid_usd, melt, change_pct: change, melt_color: color,
     approx: withPaid.some((r) => r.approx),
     pieces_with_paid: withPaid.length,
     pieces_total: rows.length,

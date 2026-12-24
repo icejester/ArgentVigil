@@ -549,8 +549,16 @@ def compute_lens(pieces: list[dict], spot: dict) -> dict:
             paid = paid_usd / div_then if paid_usd is not None and div_then else None
 
             change = melt / paid - 1 if melt is not None and paid else None
+            # Price paid is ALWAYS shown in cash, with the purchase-date GSR
+            # beside it (user request, 2026-12-24): `paid` above is the
+            # lens-denominated figure that Change is computed from; `paid_usd`
+            # + `gsr_at_purchase` are what the Paid column displays.
+            g_then, s_then = p.get("gold_spot_at_purchase"), p.get("silver_spot_at_purchase")
+            gsr_then = g_then / s_then if g_then and s_then else None
             rows.append({
                 "id": p["id"], "paid": paid, "melt": melt, "change_pct": _pct_rounded(change),
+                "paid_usd": paid_usd, "gsr_at_purchase": gsr_then,
+                "gsr_approx": gsr_then is not None and "daily_close" in (p.get("gold_spot_source"), p.get("silver_spot_source")),
                 "melt_color": _color_for(change, own, paid is not None),
                 "approx": lens != "usd" and p.get(f"{lens}_spot_source") == "daily_close",
             })
@@ -565,9 +573,12 @@ def compute_lens(pieces: list[dict], spot: dict) -> dict:
         matched_melt = sum(r["melt"] for _, r in with_paid) if with_paid else None
         total_change = matched_melt / paid_total - 1 if paid_total else None
         all_own = bool(with_paid) and all(p["metal"] == lens for p, _ in with_paid)
+        usd_paid = [p["paid_usd"] for p in pieces if p.get("paid_usd") is not None]
         out["lenses"][lens] = {
             "rows": rows,
             "total": {
+                "paid_usd": sum(usd_paid) if usd_paid else None,
+                "pieces_with_paid_usd": len(usd_paid),
                 "melt": None if (melt_missing or not rows) else melt_total,
                 "paid": paid_total,
                 "change_pct": _pct_rounded(total_change),

@@ -1556,3 +1556,26 @@ def test_lens_view_ids_filter_limits_pieces(tmp_stack_db, tmp_db):
     view = stack.lens_view({a})
     assert [p["id"] for p in view["pieces"]] == [a]
     assert view["lenses"]["usd"]["total"]["pieces_total"] == 1
+
+
+def test_lens_paid_is_always_cash_with_purchase_gsr():
+    """Price paid is shown in cash in EVERY lens, with the purchase-date GSR
+    (gold spot / silver spot then) beside it; Change still uses the
+    lens-denominated paid."""
+    res = stack.compute_lens(_LENS_PIECES, _LENS_SPOT)
+    for lens in ("usd", "gold", "silver"):
+        rows = res["lenses"][lens]["rows"]
+        assert [r["paid_usd"] for r in rows] == [1240, 820, 455, 165]
+        assert round(rows[0]["gsr_at_purchase"], 1) == 46.5   # 5300 / 114
+        assert round(rows[2]["gsr_at_purchase"], 1) == 82.7   # 4050 / 49
+        assert rows[3]["gsr_at_purchase"] is None             # no spots -> no GSR, not a guess
+        assert res["lenses"][lens]["total"]["paid_usd"] == 2680
+        assert res["lenses"][lens]["total"]["pieces_with_paid_usd"] == 4
+    assert res["lenses"]["silver"]["total"]["change_pct"] == -9.5  # unchanged
+
+
+def test_lens_gsr_approx_when_either_spot_is_a_daily_close():
+    p = [dict(_LENS_PIECES[0], gold_spot_source="captured", silver_spot_source="daily_close"),
+         dict(_LENS_PIECES[1], gold_spot_source="manual", silver_spot_source="captured")]
+    rows = stack.compute_lens(p, _LENS_SPOT)["lenses"]["usd"]["rows"]
+    assert rows[0]["gsr_approx"] is True and rows[1]["gsr_approx"] is False

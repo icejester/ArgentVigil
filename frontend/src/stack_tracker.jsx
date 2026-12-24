@@ -1378,7 +1378,7 @@ function GroupList({ groups, error, onOpenGroup, lensCtx }) {
   const lensOf = (g) => (lensOn ? lensGroupTotals(g.item_ids, lensCtx.state, lensCtx.lens) : null);
   const fmt = (v) => fmtLensAmount(v, lensCtx?.lens, lensCtx?.grams);
   const rows = sorted(groups, (g, key) => {
-    if (key === "lens_paid") return lensOf(g)?.paid;
+    if (key === "lens_paid") return lensOf(g)?.paid_usd;
     if (key === "lens_melt") return lensOf(g)?.melt;
     if (key === "lens_change") return lensOf(g)?.change_pct;
     return g[key];
@@ -1418,7 +1418,7 @@ function GroupList({ groups, error, onOpenGroup, lensCtx }) {
                     <td className="right">{fmtOzBare(g.total_weight_oz)}</td>
                     {lensOn ? (
                       <>
-                        <td className="right">{lt?.approx && lt.paid !== null ? "≈ " : ""}{fmt(lt?.paid)}</td>
+                        <td className="right">{fmtLensAmount(lt?.paid_usd, "usd")}</td>
                         <td className="right" style={lensMeltStyle(lt?.melt_color)}>{fmt(lt?.melt)}</td>
                         <td className="right">{lt?.approx && lt.change_pct !== null ? "≈ " : ""}{fmtLensChange(lt?.change_pct)}</td>
                       </>
@@ -1454,7 +1454,7 @@ function ItemList({ items, error, onOpen, onBulkUpdated, knownSeries, knownSubTy
   const fmt = (v) => fmtLensAmount(v, lensCtx?.lens, lensCtx?.grams);
   const itemAccessor = (item, key) => {
     if (key === "series") return item.series || item.description;
-    if (key === "lens_paid") return lensOf(item)?.paid;
+    if (key === "lens_paid") return lensOf(item)?.paid_usd;
     if (key === "lens_melt") return lensOf(item)?.melt;
     if (key === "lens_change") return lensOf(item)?.change_pct;
     return item[key];
@@ -1593,7 +1593,12 @@ function ItemList({ items, error, onOpen, onBulkUpdated, knownSeries, knownSubTy
                         const lr = lensOf(item);
                         return (
                           <>
-                            <td className="right">{lr?.approx && lr.paid !== null ? "≈ " : ""}{fmt(lr?.paid)}</td>
+                            <td className="right">
+                              {fmtLensAmount(lr?.paid_usd, "usd")}
+                              {lr?.gsr_at_purchase != null && (
+                                <span className="comex-panel-note" title="Gold ÷ silver spot on the purchase date"> (GSR {lr.gsr_approx ? "≈" : ""}{lr.gsr_at_purchase.toFixed(1)})</span>
+                              )}
+                            </td>
                             <td className="right" style={lensMeltStyle(lr?.melt_color)}>{fmt(lr?.melt)}</td>
                             <td className="right">{lr?.approx && lr.change_pct !== null ? "≈ " : ""}{fmtLensChange(lr?.change_pct)}</td>
                           </>

@@ -93,6 +93,7 @@ export function LensBar({ lensState, lens, setLens, grams, setGrams, onBackfille
   const f = (v) => fmtLensAmount(v, lens, grams);
   const fmtSpot = (v) => (dash(v) ? "—" : v.toLocaleString(undefined, { style: "currency", currency: "USD" }));
   const leftOut = total ? total.pieces_total - total.pieces_with_paid : 0;
+  const usdPartial = total ? total.pieces_with_paid_usd < total.pieces_total : false;
   const excludedN = (data?.excluded?.bimetallic || 0) + (data?.excluded?.no_weight || 0);
   const [backfilling, setBackfilling] = useState(false);
 
@@ -144,14 +145,14 @@ export function LensBar({ lensState, lens, setLens, grams, setGrams, onBackfille
       </div>
       {total && (
         <div className="comex-panel-note" style={{ marginTop: 4 }}>
-          Stack — Paid {f(total.paid)}
-          {leftOut > 0 ? ` (${total.pieces_with_paid} of ${total.pieces_total} pieces)` : ""} · Melt at spot{" "}
+          Stack — Paid {fmtLensAmount(total.paid_usd, "usd")}
+          {usdPartial ? ` (${total.pieces_with_paid_usd} of ${total.pieces_total} pieces)` : ""} · Melt at spot{" "}
           <span style={lensMeltStyle(total.melt_color)}>{f(total.melt)}</span> · Change {fmtLensChange(total.change_pct)}
           {leftOut > 0 ? ` (${total.pieces_with_paid} of ${total.pieces_total} pieces)` : ""}
           {leftOut > 0 && (
             <>
               <br />
-              Paid and change leave out {leftOut} {leftOut === 1 ? "piece" : "pieces"} with no purchase-date spot. Melt includes all{" "}
+              Change leaves out {leftOut} {leftOut === 1 ? "piece" : "pieces"} with no purchase-date spot. Paid and melt include all{" "}
               {total.pieces_total}.{" "}
               <button type="button" onClick={backfill} disabled={backfilling}>
                 {backfilling ? "Filling…" : "Fill from daily closes"}
@@ -161,8 +162,9 @@ export function LensBar({ lensState, lens, setLens, grams, setGrams, onBackfille
         </div>
       )}
       <div className="comex-panel-note" style={{ marginTop: 2 }}>
-        Melt is fine weight × spot, before any dealer discount. Paid is the price as entered (may include shipping, tax or
-        fees) at the purchase-date spot. Melt is uncolored for a piece measured in its own metal. ≈ marks a purchase-date
+        Melt is fine weight × spot, before any dealer discount. Paid is always the cash price as entered (may include shipping,
+        tax or fees), with the gold ÷ silver ratio on the purchase date beside it; Change compares melt with what that cash
+        bought in the lens metal at the purchase-date spot. Melt is uncolored for a piece measured in its own metal. ≈ marks a purchase-date
         spot taken from that day's close, not the price at the moment of purchase.
         {excludedN > 0 && ` ${excludedN} piece${excludedN === 1 ? "" : "s"} (bimetallic or no weight) not in any lens.`}
       </div>

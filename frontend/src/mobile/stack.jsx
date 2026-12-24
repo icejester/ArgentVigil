@@ -104,12 +104,18 @@ export default function Stack() {
                   <div className="m-kv"><span>Series</span><span>{p.series ?? DASH}</span></div>
                   <div className="m-kv"><span>Count</span><span>{p.count ?? DASH}</span></div>
                   <div className="m-kv"><span>Weight</span><span>{fmtOz(p.oz)}</span></div>
-                  <div className="m-kv"><span>Price paid</span><span>{fmtUsd(p.purchase_price)}</span></div>
+                  {(() => {
+                    // Price paid is always cash; the purchase-date GSR (gold ÷ silver spot) sits beside it.
+                    const g = lensState ? lensRow(lensState, "usd", p.id) : undefined;
+                    return (
+                      <div className="m-kv"><span>Price paid</span>
+                        <span>{fmtUsd(p.purchase_price)}{g?.gsr_at_purchase != null && <> (GSR {g.gsr_approx ? "≈" : ""}{g.gsr_at_purchase.toFixed(1)})</>}</span></div>
+                    );
+                  })()}
                   {inLens && (() => {
                     const r = L(p.id);
                     return (
                       <>
-                        <div className="m-kv"><span>Paid ({lens})</span><span>{r?.approx && r.paid != null ? "≈ " : ""}{amt(r?.paid)}</span></div>
                         <div className="m-kv"><span>Melt at spot ({lens})</span><span className={cls(r?.melt_color)}>{amt(r?.melt)}</span></div>
                         <div className="m-kv"><span>Change</span><span>{r?.approx && r.change_pct != null ? "≈ " : ""}{fmtSignedPct(r?.change_pct)}</span></div>
                       </>
@@ -147,7 +153,7 @@ export default function Stack() {
                 label={`${meta.label} · ${fmtOz(meta.oz)}`}
                 value={amt(t.melt)}
                 tone={tone(t.melt_color)}
-                sub={<>Paid {t.approx && t.paid != null ? "≈ " : ""}{amt(t.paid)} · {t.approx && t.change_pct != null ? "≈ " : ""}{fmtSignedPct(t.change_pct)}{t.pieces_with_paid < t.pieces_total ? ` (${t.pieces_with_paid} of ${t.pieces_total} pieces)` : ""}</>}
+                sub={<>Paid {fmtUsd(t.paid_usd)} · {t.approx && t.change_pct != null ? "≈ " : ""}{fmtSignedPct(t.change_pct)}{t.pieces_with_paid < t.pieces_total ? ` (${t.pieces_with_paid} of ${t.pieces_total} pieces)` : ""}</>}
                 asOf={meta.spot != null ? `spot ${fmtUsd(meta.spot)}/oz` : undefined}
                 onTap={() => setScreen({ metal: k })}
               />
@@ -176,7 +182,7 @@ export default function Stack() {
             {inLens ? (
               <div className="m-acq">
                 <div className="m-kv"><span>Melt at spot</span><span className={cls(lt.melt_color)}><b>{amt(lt.melt)}</b></span></div>
-                <div className="m-kv"><span>Paid{ofM}</span><span>{amt(lt.paid)}</span></div>
+                <div className="m-kv"><span>Paid</span><span>{fmtUsd(lt.paid_usd)}</span></div>
                 <div className="m-kv"><span>Change{ofM}</span><span>{fmtSignedPct(lt.change_pct)}</span></div>
               </div>
             ) : (
@@ -191,8 +197,8 @@ export default function Stack() {
             {metalRow("gold")}
             {inLens ? (
               <Caveat>
-                {leftOut > 0 && `Paid and change leave out ${leftOut} ${leftOut === 1 ? "piece" : "pieces"} with no purchase-date spot; melt includes all ${lt.pieces_total}. `}
-                Melt is fine weight × spot, before any dealer discount. Paid is the price as entered, converted at the purchase-date spot. A piece measured in its own metal is uncolored, because its melt can't move there. ≈ marks a purchase-date spot taken from that day's close, not the price at the moment of purchase. Lens figures exclude numismatic value.
+                {leftOut > 0 && `Change leaves out ${leftOut} ${leftOut === 1 ? "piece" : "pieces"} with no purchase-date spot; paid and melt include all ${lt.pieces_total}. `}
+                Melt is fine weight × spot, before any dealer discount. Paid is always the cash price as entered; the GSR beside it is gold ÷ silver spot on the purchase date, and Change compares melt with what that cash bought in the lens metal then. A piece measured in its own metal is uncolored, because its melt can't move there. ≈ marks a purchase-date spot taken from that day's close, not the price at the moment of purchase. Lens figures exclude numismatic value.
               </Caveat>
             ) : (
               <Caveat>The metal rows are melt value at live spot. The stack total also includes any numismatic value entered on desktop.</Caveat>
