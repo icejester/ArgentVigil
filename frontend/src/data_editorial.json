@@ -259,6 +259,51 @@
         "note": "Only accumulates history from whenever this route was first fetched \u2014 no upstream backfill exists."
       },
       {
+        "name": "comex_vault_flow",
+        "fields": [
+          [
+            "metal",
+            "PK part — XAG or XAU (one table serves both metals)"
+          ],
+          [
+            "depository",
+            "PK part — name exactly as metalcharts/CME prints it"
+          ],
+          [
+            "report_date",
+            "PK part — the report's own date (upstream date, never the server clock)"
+          ],
+          [
+            "activity_date",
+            "Day the movement actually happened (upstream activityDate; usually the prior business day)"
+          ],
+          [
+            "reg_/elig_/total_ prev",
+            "Previous-day oz for registered / eligible / total"
+          ],
+          [
+            "*_received",
+            "oz deposited into the vault (physical, in)"
+          ],
+          [
+            "*_withdrawn",
+            "oz that left the vault (physical, out)"
+          ],
+          [
+            "*_net",
+            "Upstream netChange = received − withdrawn"
+          ],
+          [
+            "*_adjustment",
+            "Relabel between registered and eligible; metal stays in the vault (reg and elig adjustments cancel)"
+          ],
+          [
+            "*_today",
+            "Closing oz for that side"
+          ]
+        ]
+      },
+      {
         "name": "volume_oi",
         "fields": [
           [
@@ -331,6 +376,15 @@
           [
             "(mirrors inventory_depository)",
             "Gold per-vault snapshot"
+          ]
+        ]
+      },
+      {
+        "name": "comex_vault_flow",
+        "fields": [
+          [
+            "(shared)",
+            "Same table as the silver card — gold rows have metal = 'XAU'. History accumulates forward only from the first persisted fetch; upstream has no backfill."
           ]
         ]
       },
@@ -1883,6 +1937,164 @@
           ]
         ],
         "note": "Replace-all from the seed on every load; the seed file is the record. Only confirmed rows are entered, so gaps (the 2026-01-30 and 2026-02-02 levels, anything after 2026-02-06, any Micro Silver figure) stay gaps rather than guesses."
+      }
+    ]
+  },
+  {
+    "key": "comex_depositories",
+    "label": "COMEX Depository Reference & Event Log",
+    "origin": "Hand-maintained seed (seed_data/comex_depositories.json) from CME Market Regulation notices, CFTC rule filings and BullionStar vault posts. No upstream request: cmegroup.com blocks automated access. Every event carries a confidence tag (documented / reported / unverified); unverified lore is labelled, never shown as fact. Coordinates are city-level centroids entered by hand, not geocoded. CME reports inventory per depository company, not per facility.",
+    "sourceKeys": [
+      "comex_depository_reference"
+    ],
+    "curl": "# no upstream; read what AV serves:\ncurl http://localhost:8000/api/v1/depositories/db",
+    "tables": [
+      {
+        "name": "comex_depository",
+        "fields": [
+          [
+            "depository_name",
+            "PK — base name as CME prints it (\"- ENHANCED DELIVERY\" suffix stripped)"
+          ],
+          [
+            "display_name",
+            "Readable name"
+          ],
+          [
+            "operator",
+            "Operating company"
+          ],
+          [
+            "parent_company",
+            "Parent, with parent_confidence stating how sure"
+          ],
+          [
+            "metals_approved",
+            "JSON array; NULL = not captured (not 'none')"
+          ],
+          [
+            "approval_notes",
+            "Free text"
+          ]
+        ]
+      },
+      {
+        "name": "comex_depository_facility",
+        "fields": [
+          [
+            "depository_name",
+            "Joins comex_depository"
+          ],
+          [
+            "address / city / state",
+            "As far as published"
+          ],
+          [
+            "lat / lon / coord_precision",
+            "City-level centroid unless stated"
+          ],
+          [
+            "address_source / address_confidence",
+            "exchange-published, regulator filing, or third-party"
+          ],
+          [
+            "image_*",
+            "Reserved for licensed images only"
+          ]
+        ]
+      },
+      {
+        "name": "comex_depository_event",
+        "fields": [
+          [
+            "depository_name",
+            "NULL when the event concerns no single current depository"
+          ],
+          [
+            "event_date / date_precision",
+            "day, month or year; NULL if unknown"
+          ],
+          [
+            "title / summary",
+            "What happened"
+          ],
+          [
+            "confidence",
+            "documented, reported or unverified"
+          ],
+          [
+            "sources",
+            "JSON array of URLs/citations"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "key": "slv",
+    "label": "iShares Silver Trust (SLV)",
+    "origin": "iShares product page for SLV (ishares.com/us/products/239855). Ounces and tonnes in trust are embedded in the page as escaped JSON with the page's own as-of date (trade-date basis; iShares notes small differences from later accounting figures). The page's fund-data download carries daily shares outstanding and NAV back to 2006 but no ounces, so ounces accumulate forward from the first fetch. Personal, non-commercial use per iShares' terms. SLV metal sits partly in COMEX-approved New York vaults, so it is shown beside COMEX stocks and never summed with them.",
+    "sourceKeys": [
+      "slv"
+    ],
+    "curl": "curl -sL -A \"ArgentVigil/1.0 (personal)\" https://www.ishares.com/us/products/239855/ishares-silver-trust-fund -o slv.html\n# ounces: the \"ounces\" object (formattedValue, formattedAsOfDate) in the page's escaped JSON",
+    "tables": [
+      {
+        "name": "slv_snapshot",
+        "fields": [
+          [
+            "as_of_date",
+            "PK — the page's own as-of date, never the fetch day"
+          ],
+          [
+            "ounces",
+            "Troy oz in trust"
+          ],
+          [
+            "tonnes",
+            "Tonnes in trust (1 tonne = 32,150.7465 troy oz)"
+          ],
+          [
+            "shares_outstanding",
+            "Shares outstanding from the same page"
+          ],
+          [
+            "fetched_at",
+            "When AV last wrote this row"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "key": "lbma_vault",
+    "label": "LBMA London Vault Holdings",
+    "origin": "LBMA's London Vault Holdings workbook (lbma.org.uk/prices-and-data/london-vault-data). Monthly, aggregate, gold and silver, reported by LBMA in thousands of troy oz (AV converts to oz). The file name embeds the latest month, so each check finds the current link on the page first. Published with a lag of weeks; each figure carries its own month and is never implied simultaneous with daily COMEX data.",
+    "sourceKeys": [
+      "lbma_vault"
+    ],
+    "curl": "curl -sL -A \"ArgentVigil/1.0 (personal)\" https://www.lbma.org.uk/prices-and-data/london-vault-data -o lbma_page.html\n# then the workbook link on that page:\n# https://cdn.lbma.org.uk/downloads/LBMA-London-Vault-Holdings-Data-<Month>-<YYYY>.xlsx",
+    "tables": [
+      {
+        "name": "lbma_vault_holdings",
+        "fields": [
+          [
+            "month",
+            "PK — 'YYYY-MM' month end as LBMA labels it"
+          ],
+          [
+            "gold_oz",
+            "Troy oz held in London vaults (file reports thousands)"
+          ],
+          [
+            "silver_oz",
+            "Troy oz held in London vaults (file reports thousands)"
+          ],
+          [
+            "fetched_at",
+            "When AV last wrote this row; LBMA can restate a month"
+          ]
+        ]
       }
     ]
   }

@@ -54,6 +54,8 @@ handlers, unaffected by this split.
 """
 
 import asyncio
+import zipfile
+import xml.etree.ElementTree as ET
 import json
 import os
 import signal
@@ -65,6 +67,7 @@ from fastapi import HTTPException
 
 from . import catcor
 from . import db
+from . import depositories
 from . import fed_structure
 from . import margin_sim
 from . import sources
@@ -570,10 +573,12 @@ async def _fetch_and_persist_silver_history(range: str = "ALL") -> list[dict]:
 
 
 def _depository_rows(raw: list[dict]) -> list[dict]:
-    today = str(date.today())
+    # Keyed on the upstream report `date`, never the server clock: a fetch on
+    # the 3rd serving the 2nd's report must not be filed under the 3rd. A row
+    # with no upstream date is skipped (never manufacture a date key).
     return [
         {
-            "date": today,
+            "date": r["date"],
             "depository": r["depository"],
             "registered": r.get("registered"),
             "eligible": r.get("eligible"),
@@ -583,7 +588,31 @@ def _depository_rows(raw: list[dict]) -> list[dict]:
             "prev_total": r.get("prevTotal"),
         }
         for r in raw
+        if r.get("date")
     ]
+
+
+def _vault_flow_rows(metal: str, raw: list[dict]) -> list[dict]:
+    """Reshape metalcharts' per-depository `flows` block into comex_vault_flow
+    rows. Missing blocks/fields become NULL (a real upstream 0 stays 0 — it
+    means "nothing received", not "unknown")."""
+    out = []
+    for r in raw:
+        if not r.get("date") or not r.get("depository"):
+            continue
+        row = {
+            "metal": metal,
+            "depository": r["depository"],
+            "report_date": r["date"],
+            "activity_date": r.get("activityDate"),
+        }
+        flows = r.get("flows") or {}
+        for prefix, key in db._VAULT_FLOW_SIDES:
+            side = flows.get(key) or {}
+            for f in db._VAULT_FLOW_FIELDS:
+                row[f"{prefix}_{f}"] = side.get(db._VAULT_FLOW_UPSTREAM[f])
+        out.append(row)
+    return out
 
 
 async def _fetch_and_persist_silver_depositories() -> list[dict]:
@@ -595,6 +624,7 @@ async def _fetch_and_persist_silver_depositories() -> list[dict]:
     resp.raise_for_status()
     raw = resp.json().get("data", [])
     db.upsert_depository_rows(_depository_rows(raw))
+    db.upsert_vault_flow_rows(_vault_flow_rows("XAG", raw))
     return raw
 
 
@@ -664,6 +694,7 @@ async def _fetch_and_persist_gold_depositories() -> list[dict]:
     resp.raise_for_status()
     raw = resp.json().get("data", [])
     db.upsert_gold_depository_rows(_depository_rows(raw))
+    db.upsert_vault_flow_rows(_vault_flow_rows("XAU", raw))
     return raw
 
 
@@ -874,6 +905,115 @@ async def _fetch_and_persist_shfe_gold_warehouses() -> list[dict]:
         })
     db.upsert_shfe_gold_warehouse_rows(persisted)
     return enriched
+
+
+def parse_lbma_vault_xlsx(data: bytes) -> list[dict]:
+    """LBMA London Vault Holdings workbook -> [{month, gold_oz, silver_oz}].
+    Stdlib only (an xlsx is a zip of XML) — no new dependency. Layout confirmed
+    2026-12-03: one sheet; column A = 'YYYY-MM' (shared string), B = gold,
+    C = silver, both in thousands of troy oz, newest month first. Rows that
+    don't look like that are skipped; no data rows at all raises."""
+    import io, re
+
+    ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    z = zipfile.ZipFile(io.BytesIO(data))
+    strings = ["".join(t.text or "" for t in si.iter("{%s}t" % ns["m"]))
+               for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", ns)]
+    sheet = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))
+    out = []
+    for row in sheet.iter("{%s}row" % ns["m"]):
+        cells = {}
+        for c in row.findall("m:c", ns):
+            v = c.find("m:v", ns)
+            if v is None:
+                continue
+            col = re.match(r"[A-Z]+", c.get("r")).group(0)
+            cells[col] = strings[int(v.text)] if c.get("t") == "s" else float(v.text)
+        month = cells.get("A")
+        if not (isinstance(month, str) and re.fullmatch(r"\d{4}-\d{2}", month)):
+            continue
+        g, sv = cells.get("B"), cells.get("C")
+        out.append({
+            "month": month,
+            "gold_oz": g * 1000 if isinstance(g, float) else None,
+            "silver_oz": sv * 1000 if isinstance(sv, float) else None,
+        })
+    if not out:
+        raise ValueError("LBMA vault workbook: no month rows found")
+    return out
+
+
+async def _fetch_and_persist_lbma_vault() -> dict:
+    """LBMA London vault holdings (Stock & Flow Story #7): monthly, aggregate,
+    gold + silver. Finds the current workbook link on LBMA's page (the file
+    name embeds the month), downloads it, upserts every month it carries."""
+    import re
+    page = await _client.get("https://www.lbma.org.uk/prices-and-data/london-vault-data",
+                             headers={"User-Agent": "ArgentVigil/1.0 (personal)"},
+                             follow_redirects=True, timeout=30)
+    page.raise_for_status()
+    m = re.search(r'https://cdn\.lbma\.org\.uk/downloads/LBMA-London-Vault-Holdings-Data-[A-Za-z]+-\d{4}\.xlsx', page.text)
+    if not m:
+        raise HTTPException(502, "LBMA vault page: workbook link not found")
+    await asyncio.sleep(3)
+    f = await _client.get(m.group(0), headers={"User-Agent": "ArgentVigil/1.0 (personal)"}, timeout=30)
+    f.raise_for_status()
+    try:
+        rows = parse_lbma_vault_xlsx(f.content)
+    except (ValueError, KeyError, zipfile.BadZipFile, ET.ParseError) as e:
+        raise HTTPException(502, f"LBMA vault workbook unreadable: {e}")
+    db.upsert_lbma_vault_rows(rows)
+    return {"months": len(rows), "latest": max(r["month"] for r in rows), "file": m.group(0)}
+
+
+def parse_slv_page(html: str) -> dict:
+    """Pull ounces/tonnes/shares + as-of date out of iShares' SLV product page
+    (confirmed 2026-12-03: the page embeds HTML-escaped JSON with
+    `ounces`/`tonnes` objects carrying formattedValue + formattedAsOfDate, and
+    data-id spans for shares outstanding). Raises ValueError on a missing or
+    implausible figure rather than persisting a guess."""
+    import re
+    from datetime import datetime as _dt
+
+    def _field(name: str):
+        m = re.search(
+            r'&quot;' + name + r'&quot;:\{[^}]*?&quot;formattedValue&quot;:&quot;([^&]+)&quot;'
+            r'[^}]*?&quot;formattedAsOfDate&quot;:&quot;([^&]+)&quot;', html)
+        if not m:
+            raise ValueError(f"SLV page: no '{name}' block found")
+        return float(m.group(1).replace(",", "")), m.group(2)
+
+    ounces, as_of = _field("ounces")
+    tonnes, _ = _field("tonnes")
+    if not (100_000_000 <= ounces <= 1_500_000_000):
+        raise ValueError(f"SLV page: ounces {ounces!r} outside plausible range")
+    shares = None
+    m = re.search(r'keyFundFacts-sharesOutstanding">([\d,]+)<', html)
+    if m:
+        shares = float(m.group(1).replace(",", ""))
+    return {
+        "as_of_date": _dt.strptime(as_of, "%b %d, %Y").strftime("%Y-%m-%d"),
+        "ounces": ounces, "tonnes": tonnes, "shares_outstanding": shares,
+    }
+
+
+async def _fetch_and_persist_slv() -> dict:
+    """iShares Silver Trust ounces in trust (Stock & Flow Story #5). One page
+    fetch per cycle; the figure is trade-date based and keyed on the page's
+    own as-of date."""
+    resp = await _client.get(
+        "https://www.ishares.com/us/products/239855/ishares-silver-trust-fund",
+        headers={"User-Agent": "ArgentVigil/1.0 (personal)"},
+        follow_redirects=True,
+        timeout=30,
+    )
+    resp.raise_for_status()
+    try:
+        row = parse_slv_page(resp.text)
+    except ValueError as e:
+        raise HTTPException(502, str(e))
+    db.upsert_slv_row(row)
+    return row
 
 
 async def _fetch_and_persist_pslv() -> dict:
@@ -2588,6 +2728,13 @@ async def _fetch_and_persist_futures_margins() -> dict:
     return {"rows": len(seed["rows"])}
 
 
+async def _fetch_and_persist_comex_depository_reference() -> dict:
+    """Reloads seed_data/comex_depositories.json (Stock & Flow Story #3). No
+    upstream request — CME blocks automated access, so a human maintains it."""
+    seed = depositories.persist_seed()
+    return {"depositories": len(seed["depositories"]), "events": len(seed["events"])}
+
+
 async def _fetch_and_persist_yahoo_daily_close() -> dict:
     """Real daily (not month-end) Yahoo closes for both metals — one
     settlement_price instrument (XAG_YAHOO_DAILY_CLOSE/XAU_YAHOO_DAILY_CLOSE)
@@ -3020,8 +3167,8 @@ def register_sources() -> None:
     slow_tier_fetch_fns: dict[str, tuple] = {
         "comex_silver_history": (_fetch_and_persist_silver_history, ["inventory_aggregate"], "COMEX silver registered/eligible/total, daily."),
         "comex_gold_history": (_fetch_and_persist_gold_history, ["gold_inventory_aggregate"], "COMEX gold registered/eligible/total, daily."),
-        "comex_silver_depositories": (_fetch_and_persist_silver_depositories, ["inventory_depository"], "COMEX silver per-vault snapshot, daily."),
-        "comex_gold_depositories": (_fetch_and_persist_gold_depositories, ["gold_inventory_depository"], "COMEX gold per-vault snapshot, daily."),
+        "comex_silver_depositories": (_fetch_and_persist_silver_depositories, ["inventory_depository", "comex_vault_flow"], "COMEX silver per-vault snapshot, daily."),
+        "comex_gold_depositories": (_fetch_and_persist_gold_depositories, ["gold_inventory_depository", "comex_vault_flow"], "COMEX gold per-vault snapshot, daily."),
         "silver_leverage": (_fetch_and_persist_silver_leverage, ["volume_oi"], "Silver COMEX volume (leverage/OI computed from cot_silver + inventory_aggregate, see db.get_leverage_history)."),
         "gold_leverage": (_fetch_and_persist_gold_leverage, ["gold_volume_oi"], "Gold COMEX volume (leverage/OI computed from cot_gold + gold_inventory_aggregate)."),
         "delivery_notices": (_fetch_and_persist_delivery_ytd, ["delivery_notices"], "COMEX silver daily issued/stopped delivery notices, YTD window."),
@@ -3030,6 +3177,7 @@ def register_sources() -> None:
         "shfe_warehouses": (_fetch_and_persist_shfe_warehouses, ["shfe_warehouse"], "SHFE per-warehouse warrant snapshot, daily."),
         "shfe_gold_history": (_fetch_and_persist_shfe_gold_history, ["shfe_gold_inventory"], "SHFE gold inventory, daily."),
         "shfe_gold_warehouses": (_fetch_and_persist_shfe_gold_warehouses, ["shfe_gold_warehouse"], "SHFE gold per-warehouse warrant snapshot, daily."),
+        "slv": (_fetch_and_persist_slv, ["slv_snapshot"], "iShares Silver Trust (SLV) ounces in trust, daily, from the product page."),
         "pslv": (_fetch_and_persist_pslv, ["pslv_snapshot"], "Sprott PSLV custodial ounces, direct from Sprott's API."),
         "futures_curve_spread": (_fetch_and_persist_curve_spread, ["futures_curve_spread"], "COMEX front/next-month futures spread (Yahoo Finance), daily."),
     }
@@ -3236,6 +3384,24 @@ def register_sources() -> None:
         tables=["futures_margin_requirements"],
         cadence=CadenceSpec(trigger="manual_only", fire_at_startup=True),
         rate_limit=RateLimitSpec(kind="undocumented", note="No upstream request at all: reads seed_data/futures_margins.json, which ships with the code. cmegroup.com refuses automated requests (403) and its terms prohibit them, so each margin change is transcribed by hand."),
+    ))
+    # Stock & Flow Story #7: LBMA London vault holdings, monthly. The file is
+    # tiny (~24KB) and the page ~280KB; a weekly check is gentle and catches a
+    # new month within days of publication.
+    sources.register(SourceDefinition(
+        key="lbma_vault", label="LBMA London Vault Holdings (monthly)",
+        affinity_group="exchange_market", fetch_fn=_fetch_and_persist_lbma_vault,
+        tables=["lbma_vault_holdings"],
+        cadence=CadenceSpec(trigger="interval", interval_seconds=604800, fire_at_startup=True, enabled_flag="slow_enabled"),
+        rate_limit=RateLimitSpec(kind="undocumented", note="Two requests per weekly check (LBMA page, then the workbook), 3s apart; User-Agent sent. No key."),
+    ))
+    # Stock & Flow Story #3: hand-maintained vault reference + event log.
+    sources.register(SourceDefinition(
+        key="comex_depository_reference", label="COMEX Depository Reference & Event Log (hand-maintained seed)",
+        affinity_group="static_internal", fetch_fn=_fetch_and_persist_comex_depository_reference,
+        tables=["comex_depository", "comex_depository_facility", "comex_depository_event"],
+        cadence=CadenceSpec(trigger="manual_only", fire_at_startup=True),
+        rate_limit=RateLimitSpec(kind="undocumented", note="No upstream request: reads seed_data/comex_depositories.json, which ships with the code. CME blocks automated access, so operators, facilities and history are transcribed by hand."),
     ))
     # Fed Operational Flow (more-fed-spec.md, Story #5). Two tables under
     # one source key, same shape ofac_sanctions already uses for four —

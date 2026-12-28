@@ -89,4 +89,7 @@ Append one line per decision. Format: date, area, decision, who, reason.
 | 2026-11-16 | Inventory | Vault rows replaced by a pie of share by vault (Total/Registered/Eligible) plus a movement list over a chosen window | User | Day-over-day vault deltas were nearly all zero |
 | 2026-11-16 | Inventory | Pie names the top 7 vaults, the rest fold into one gray Other; legend carries share, oz and change | Claude (default) | Validated 8-hue palette, color never the only channel |
 | 2026-11-16 | Windows | Inventory and Delivery behavior add 1W, 2W and 30D to 45D/3M/6M/All; vault movement defaults to 30D | User | Shorter looks at delivery behavior |
+| 2026-12-24 | Stack | Added the USD / Gold / Silver lens toggle (always opens in USD). USD is the existing view untouched; Gold and Silver swap the summary block and the two metal rows to that lens. Purchase-date cards also show lens Paid / Melt / Change. Acquisition cards stay in dollars | User, Claude (details) | Stack Lens spec had mobile out of scope; user asked for it. USD left unchanged to avoid regressing the numbers already trusted |
+| 2026-12-24 | Stack | Melt is the only colored lens value (row value via tone); a piece or group measured in its own metal is uncolored; signed Change text always accompanies color | Spec Story #4 | Color is never the only signal |
+| 2026-12-24 | Stack | Lens figures exclude numismatic value; stated in the caveat. USD view still includes it | Claude (default) | Lens is melt-based by definition |
 

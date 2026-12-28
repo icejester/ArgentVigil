@@ -80,3 +80,20 @@ export const PRICE_HISTORY_WINDOWS = [
 // (backend/sources.py's fast_interval_s) — polling faster than this just
 // re-reads the same latest persisted row, polling slower defeats "live."
 export const PRICE_LIVE_POLL_MS = 60 * 1000;
+
+// Stock & Flow's shared 1W/1M/3M/6M/1Y/ALL/custom window filter over rows with
+// a `date` field. Was a private copy in comex_inventory.jsx; lifted here so the
+// Stock & Flow panels in their own files share one implementation.
+export function filterBySFWindow(data, window_, customStart, customEnd) {
+  if (!data) return data;
+  if (window_ === "custom") {
+    if (!customStart || !customEnd || customStart > customEnd) return data;
+    return data.filter((r) => r.date >= customStart && r.date <= customEnd);
+  }
+  if (window_ === "ALL") return data;
+  const cutoffs = { "1W": 7, "1M": 30, "3M": 90, "6M": 180, "1Y": 365 };
+  const days = cutoffs[window_];
+  if (!days) return data;
+  const cutoff = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+  return data.filter((r) => r.date >= cutoff);
+}

@@ -17,11 +17,14 @@ from . import catcor_research
 from . import collector
 from . import db
 from . import delivery_behavior
+from . import depositories
 from . import fed_structure
+from . import lease_rate
 from . import margin_sim
 from . import models
 from . import sources
 from . import stack
+from . import vault_flow
 from . import stack_db
 from .price_instruments import (
     LBMA_BY_METAL,
@@ -174,6 +177,58 @@ async def silver_db_depositories_history():
     return {"success": True, "data": rows}
 
 
+
+
+@api_router.get("/vault-flow/db")
+async def vault_flow_db(
+    metal: str = Query("XAG"),
+    since: str | None = Query(None),
+    depository: str | None = Query(None),
+):
+    """Per-vault line items (received/withdrawn/adjustment) with derived
+    movement classification + reconciliation checks. History accumulates
+    forward only from the first persisted fetch — upstream has no backfill."""
+    metal = metal.upper()
+    if metal not in ("XAG", "XAU"):
+        raise HTTPException(400, "metal must be XAG or XAU")
+    rows = vault_flow.classify_rows(db.get_vault_flow(metal, since=since, depository=depository))
+    return {"success": True, "data": rows}
+
+
+@api_router.get("/depositories/db")
+async def depositories_db():
+    """Hand-maintained depository reference + event log (Stock & Flow Story #3)."""
+    return {"success": True, "data": depositories.reference_view()}
+
+
+@api_router.get("/depositories/db/dossier")
+async def depositories_dossier_db(depository: str = Query(...), metal: str = Query("XAG")):
+    metal = metal.upper()
+    if metal not in ("XAG", "XAU"):
+        raise HTTPException(400, "metal must be XAG or XAU")
+    data = depositories.dossier(metal, depository)
+    if data is None:
+        raise HTTPException(404, f"Unknown depository {depository!r}")
+    return {"success": True, "data": data}
+
+
+@api_router.get("/vault-flow/db/system")
+async def vault_flow_system_db(metal: str = Query("XAG"), since: str | None = Query(None)):
+    """COMEX-wide physical flow + delivery-notice series, kept separate (each
+    with its own dates) — Stock & Flow Story #4."""
+    metal = metal.upper()
+    if metal not in ("XAG", "XAU"):
+        raise HTTPException(400, "metal must be XAG or XAU")
+    return {"success": True, "data": vault_flow.compute_system_flow(metal, since=since)}
+
+
+@api_router.get("/vault-flow/db/delivery-month")
+async def vault_flow_delivery_month_db(metal: str = Query("XAG"), months: int = Query(4, ge=1, le=12)):
+    """Delivery-month pressure, descriptive only — Stock & Flow Story #8."""
+    metal = metal.upper()
+    if metal not in ("XAG", "XAU"):
+        raise HTTPException(400, "metal must be XAG or XAU")
+    return {"success": True, "data": vault_flow.compute_delivery_month_pressure(metal, months=months)}
 
 
 @api_router.get("/silver/db/leverage")
@@ -363,6 +418,32 @@ async def shfe_gold_db_warehouses_history():
     return {"success": True, "data": enriched}
 
 
+
+
+@api_router.get("/lbma-vault/db")
+async def lbma_vault_db():
+    """LBMA London vault holdings, monthly, troy oz. Aggregate only; its own
+    as-of month, never implied simultaneous with daily COMEX data."""
+    return {"success": True, "data": db.get_lbma_vault_history()}
+
+
+@api_router.get("/slv/db")
+async def slv_db(since: str | None = Query(None)):
+    """SLV ounces in trust, one row per iShares as-of date. Kept separate from
+    COMEX stocks and never summed with them (SLV metal sits partly in
+    COMEX-approved NY vaults — summing would double count). History
+    accumulates forward from the first fetch."""
+    return {"success": True, "data": db.get_slv_history(since=since)}
+
+
+@api_router.get("/implied-lease/db")
+async def implied_lease_db(metal: str = Query("XAG"), since: str | None = Query(None)):
+    """Derived estimate (SOFR − annualized front/next carry), NOT an official
+    LBMA lease rate — Stock & Flow Story #6. Computed at read time."""
+    metal = metal.upper()
+    if metal not in ("XAG", "XAU"):
+        raise HTTPException(400, "metal must be XAG or XAU")
+    return {"success": True, "data": lease_rate.compute_implied_lease(metal, since=since)}
 
 
 @api_router.get("/pslv/db")
@@ -1786,6 +1867,39 @@ async def stack_items_bulk_update(body: dict = Body(...)):
     fields = body.get("fields") or {}
     updated = stack.bulk_update_items(item_ids, fields)
     return {"success": True, "data": {"updated": updated}}
+
+
+@api_router.get("/stack/lens/db", response_model=models.StackLensResponse)
+async def stack_lens_db(ids: str | None = Query(None)):
+    """Stack Lens (specs/stack-lens-spec.md): Paid / Melt / Change for every
+    piece and the stack total, in USD, Gold and Silver terms at once.
+    Computed on read from the frozen purchase-date spots and current spot."""
+    id_set = None
+    if ids is not None:
+        try:
+            id_set = {int(x) for x in ids.split(",") if x.strip()}
+        except ValueError:
+            raise HTTPException(400, "ids must be comma-separated integers")
+    return {"success": True, "data": stack.lens_view(id_set)}
+
+
+@api_router.put("/stack/items/{item_id}/spots", response_model=models.StackNullDataResponse)
+async def stack_item_spots_update(item_id: int, body: dict = Body(...)):
+    """Stack Lens Story #1: set/clear one row's frozen purchase-date spots
+    (source defaults to 'manual'). Separate from PUT /items/{id}, which is a
+    full replace and deliberately never touches these columns."""
+    if stack.get_item(item_id) is None:
+        raise HTTPException(404, f"No stack item with id {item_id}")
+    stack.set_item_spots([item_id], body, default_source="manual")
+    return {"success": True, "data": None}
+
+
+@api_router.post("/stack/spots/backfill", response_model=models.StackSpotBackfillResponse)
+async def stack_spots_backfill(dry_run: bool = False):
+    """Stack Lens Story #1: fill blank purchase-date spots from AV's daily
+    closes. Never overwrites a value already set. `?dry_run=true` reports
+    without writing."""
+    return {"success": True, "data": stack.backfill_purchase_spots(dry_run=dry_run)}
 
 
 @api_router.delete("/stack/items/{item_id}", response_model=models.StackNullDataResponse)

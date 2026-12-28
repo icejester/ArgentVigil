@@ -116,3 +116,23 @@ def init_db():
             conn.execute("ALTER TABLE stack_items ADD COLUMN unit_weight_oz REAL")
         except sqlite3.OperationalError:
             pass  # column already exists
+        # Stack Lens (specs/stack-lens-spec.md Story #1): both metals' USD
+        # spot at the time of purchase, frozen at write time (never
+        # recomputed on read), each with where it came from
+        # ('captured' | 'daily_close' | 'manual') and the price date
+        # actually used (a daily_close backfill on a weekend uses the prior
+        # close, so the date used can differ from purchase_date). Kept out
+        # of stack._ITEM_COLUMNS on purpose: PUT /items/{id} is a full
+        # replace, and these must survive an ordinary edit untouched.
+        for col, decl in (
+            ("gold_spot_at_purchase", "REAL"),
+            ("silver_spot_at_purchase", "REAL"),
+            ("gold_spot_source", "TEXT"),
+            ("silver_spot_source", "TEXT"),
+            ("gold_spot_price_date", "TEXT"),
+            ("silver_spot_price_date", "TEXT"),
+        ):
+            try:
+                conn.execute(f"ALTER TABLE stack_items ADD COLUMN {col} {decl}")
+            except sqlite3.OperationalError:
+                pass  # column already exists

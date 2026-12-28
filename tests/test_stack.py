@@ -1363,3 +1363,219 @@ async def test_acquisitions_route(client, tmp_stack_db, monkeypatch):
     r = await client.get("/api/v1/stack/acquisitions/db")
     assert r.status_code == 200
     assert r.json()["data"]["silver"] == [] and r.json()["data"]["gold"] == []
+
+
+# --- Stack Lens Story #1: purchase-date spots (invented data only) ---------
+
+
+def _seed_lens_closes(tmp_db_fixture=None):
+    db_module.upsert_settlement_price_rows("XAG_YAHOO_DAILY_CLOSE", [
+        {"date": "2025-06-02", "price": 30.0, "session": "daily"},   # Mon
+        {"date": "2025-06-06", "price": 33.0, "session": "daily"},   # Fri
+    ])
+    db_module.upsert_settlement_price_rows("XAU_YAHOO_DAILY_CLOSE", [
+        {"date": "2025-06-02", "price": 3300.0, "session": "daily"},
+        {"date": "2025-06-06", "price": 3400.0, "session": "daily"},
+    ])
+
+
+def _lens_item(**kw):
+    f = dict(description="lens piece", metal="silver", form="bar", unit_weight_oz=1.0,
+             count=1, purchase_price=100.0, purchase_date="2025-06-07")  # a Saturday
+    f.update(kw)
+    return stack.create_item(f)
+
+
+def test_spot_columns_exist_and_survive_put(tmp_stack_db, tmp_db):
+    item_id = _lens_item()
+    stack.set_item_spots([item_id], {"gold_spot_at_purchase": 3500, "silver_spot_at_purchase": 40})
+    stack.update_item(item_id, {"description": "renamed", "metal": "silver", "form": "bar"})
+    item = stack.get_item(item_id)
+    assert item["gold_spot_at_purchase"] == 3500 and item["gold_spot_source"] == "manual"
+
+
+def test_create_with_spots_is_captured_with_todays_price_date(tmp_stack_db, tmp_db):
+    item_id = _lens_item(gold_spot_at_purchase=3646.0, silver_spot_at_purchase=42.43)
+    item = stack.get_item(item_id)
+    assert item["silver_spot_source"] == "captured"
+    assert item["silver_spot_price_date"] is not None
+
+
+def test_create_with_bad_spot_inserts_nothing(tmp_stack_db, tmp_db):
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException):
+        _lens_item(gold_spot_at_purchase=-5)
+    assert stack.list_items() == []
+
+
+def test_backfill_uses_prior_close_and_records_date_used(tmp_stack_db, tmp_db):
+    _seed_lens_closes()
+    item_id = _lens_item()  # purchased Saturday 2025-06-07 -> Friday's close
+    result = stack.backfill_purchase_spots()
+    item = stack.get_item(item_id)
+    assert item["silver_spot_at_purchase"] == 33.0
+    assert item["silver_spot_source"] == "daily_close"
+    assert item["silver_spot_price_date"] == "2025-06-06"
+    assert item["gold_spot_at_purchase"] == 3400.0
+    assert result["filled"] == 2
+
+
+def test_backfill_never_overwrites_captured_or_manual(tmp_stack_db, tmp_db):
+    _seed_lens_closes()
+    cap = _lens_item(silver_spot_at_purchase=41.0)
+    man = _lens_item()
+    stack.set_item_spots([man], {"gold_spot_at_purchase": 3999.0})
+    stack.backfill_purchase_spots()
+    assert stack.get_item(cap)["silver_spot_at_purchase"] == 41.0
+    assert stack.get_item(cap)["silver_spot_source"] == "captured"
+    assert stack.get_item(man)["gold_spot_at_purchase"] == 3999.0
+    assert stack.get_item(man)["gold_spot_source"] == "manual"
+    assert stack.get_item(man)["silver_spot_at_purchase"] == 33.0  # blank one still filled
+
+
+def test_backfill_leaves_blank_without_date_or_prior_close(tmp_stack_db, tmp_db):
+    _seed_lens_closes()
+    undated = _lens_item(purchase_date=None)
+    early = _lens_item(purchase_date="2025-05-01")  # before any seeded close
+    result = stack.backfill_purchase_spots()
+    assert stack.get_item(undated)["silver_spot_at_purchase"] is None
+    assert stack.get_item(early)["gold_spot_at_purchase"] is None
+    assert result["no_purchase_date"] == 1 and result["no_close_available"] == 2
+
+
+def test_backfill_dry_run_writes_nothing(tmp_stack_db, tmp_db):
+    _seed_lens_closes()
+    item_id = _lens_item()
+    result = stack.backfill_purchase_spots(dry_run=True)
+    assert result["filled"] == 2 and result["dry_run"] is True
+    assert stack.get_item(item_id)["silver_spot_at_purchase"] is None
+
+
+# --- Stack Lens Stories #2-#4: the spec's invented fixture (section 5) -----
+
+_LENS_SPOT = {"gold": 3646.0, "silver": 42.43}
+_LENS_PIECES = [
+    {"id": 1, "metal": "silver", "fine_oz": 10, "paid_usd": 1240, "gold_spot_at_purchase": 5300, "silver_spot_at_purchase": 114.0},
+    {"id": 2, "metal": "silver", "fine_oz": 20, "paid_usd": 820, "gold_spot_at_purchase": 3350, "silver_spot_at_purchase": 36.5},
+    {"id": 3, "metal": "gold", "fine_oz": 0.1, "paid_usd": 455, "gold_spot_at_purchase": 4050, "silver_spot_at_purchase": 49.0},
+    {"id": 4, "metal": "silver", "fine_oz": 5, "paid_usd": 165, "gold_spot_at_purchase": None, "silver_spot_at_purchase": None},
+]
+
+
+def _lens_rows(lens, pieces=None):
+    res = stack.compute_lens(pieces or _LENS_PIECES, _LENS_SPOT)
+    return res, res["lenses"][lens]["rows"], res["lenses"][lens]["total"]
+
+
+def test_lens_fixture_usd():
+    res, rows, tot = _lens_rows("usd")
+    assert round(res["gsr"], 1) == 85.9
+    exp = [(1240.00, 424.30, -65.8, "negative"), (820.00, 848.60, 3.5, "positive"),
+           (455.00, 364.60, -19.9, "negative"), (165.00, 212.15, 28.6, "positive")]
+    for r, (paid, melt, chg, col) in zip(rows, exp):
+        assert round(r["paid"], 2) == paid and round(r["melt"], 2) == melt
+        assert r["change_pct"] == chg and r["melt_color"] == col
+    assert (round(tot["paid"], 2), round(tot["melt"], 2), tot["change_pct"], tot["melt_color"]) == (2680.00, 1849.65, -31.0, "negative")
+    assert (tot["pieces_with_paid"], tot["pieces_total"]) == (4, 4)
+
+
+def test_lens_fixture_gold():
+    _, rows, tot = _lens_rows("gold")
+    a, b, c, d = rows
+    assert (round(a["paid"], 4), round(a["melt"], 4), a["change_pct"], a["melt_color"]) == (0.2340, 0.1164, -50.3, "negative")
+    assert (round(b["paid"], 4), round(b["melt"], 4), b["change_pct"], b["melt_color"]) == (0.2448, 0.2327, -4.9, "negative")
+    assert (round(c["paid"], 4), round(c["melt"], 4), c["change_pct"], c["melt_color"]) == (0.1123, 0.1000, -11.0, None)  # own metal
+    assert d["paid"] is None and d["change_pct"] is None and d["melt_color"] is None and round(d["melt"], 4) == 0.0582
+    assert (round(tot["paid"], 4), round(tot["melt"], 4), tot["change_pct"], tot["melt_color"]) == (0.5911, 0.5073, -24.0, "negative")
+    assert (tot["pieces_with_paid"], tot["pieces_total"]) == (3, 4)
+
+
+def test_lens_fixture_silver_and_total_uses_matched_melt():
+    _, rows, tot = _lens_rows("silver")
+    a, b, c, d = rows
+    assert (round(a["paid"], 2), round(a["melt"], 2), a["change_pct"], a["melt_color"]) == (10.88, 10.00, -8.1, None)  # own metal
+    assert (round(b["paid"], 2), round(b["melt"], 2), b["change_pct"], b["melt_color"]) == (22.47, 20.00, -11.0, None)
+    assert (round(c["paid"], 2), round(c["melt"], 2), c["change_pct"], c["melt_color"]) == (9.29, 8.59, -7.5, "negative")
+    assert d["paid"] is None and d["melt"] == 5.0
+    # Check 3: -9.5%, NOT +2.3% (all-pieces melt over the partial paid total)
+    assert tot["change_pct"] == -9.5 and tot["melt_color"] == "negative"
+    assert round(tot["paid"], 2) == 42.63 and round(tot["melt"], 2) == 43.59
+    assert (tot["pieces_with_paid"], tot["pieces_total"]) == (3, 4)
+
+
+def test_lens_silver_total_uncolored_when_comparison_is_all_silver():
+    silver_only = [p for p in _LENS_PIECES if p["metal"] == "silver"]
+    _, _, tot = _lens_rows("silver", silver_only)
+    assert tot["melt_color"] is None
+
+
+def test_lens_current_spot_moves_melt_not_paid():
+    base = stack.compute_lens(_LENS_PIECES, _LENS_SPOT)["lenses"]["gold"]["rows"][0]
+    moved = stack.compute_lens(_LENS_PIECES, {"gold": 3646.0, "silver": 60.0})["lenses"]["gold"]["rows"][0]
+    assert moved["paid"] == base["paid"] and moved["melt"] != base["melt"]
+
+
+def test_lens_missing_current_spot_is_null_not_zero():
+    res = stack.compute_lens(_LENS_PIECES, {"gold": 3646.0, "silver": None})
+    for r in res["lenses"]["usd"]["rows"][:2]:
+        assert r["melt"] is None and r["change_pct"] is None
+    assert res["gsr"] is None
+
+
+def test_lens_zero_rounded_change_is_uncolored():
+    # paid 42.434 vs melt 42.43 -> -0.009% -> rounds to 0.0 in a non-own lens
+    p = [{"id": 1, "metal": "silver", "fine_oz": 1, "paid_usd": 42.434, "gold_spot_at_purchase": None, "silver_spot_at_purchase": None}]
+    _, rows, tot = _lens_rows("usd", p)
+    assert rows[0]["change_pct"] == 0.0
+    assert rows[0]["melt_color"] is None and tot["melt_color"] is None
+
+
+def test_lens_view_excludes_bimetallic_and_flags_daily_close(tmp_stack_db, tmp_db):
+    _seed_lens_closes()
+    stack.create_item(dict(description="b", metal="bimetallic", form="coin", silver_weight_oz=0.5, count=1,
+                           purchase_date="2025-06-07", purchase_price=50.0))
+    stack.create_item(dict(description="s", metal="silver", form="bar", unit_weight_oz=1.0, count=1,
+                           purchase_date="2025-06-07", purchase_price=40.0))
+    stack.backfill_purchase_spots()
+    view = stack.lens_view()
+    assert view["excluded"]["bimetallic"] == 1 and len(view["pieces"]) == 1
+    assert view["lenses"]["gold"]["rows"][0]["approx"] is True
+    assert view["lenses"]["usd"]["rows"][0]["approx"] is False
+
+
+@pytest.mark.asyncio
+async def test_lens_route(stack_client):
+    resp = await stack_client.get("/api/stack/lens/db")
+    assert resp.status_code == 200
+    assert set(resp.json()["data"]["lenses"]) == {"usd", "gold", "silver"}
+
+
+def test_lens_view_ids_filter_limits_pieces(tmp_stack_db, tmp_db):
+    a = stack.create_item(dict(description="a", metal="silver", form="bar", unit_weight_oz=1.0, count=1, purchase_price=40.0))
+    stack.create_item(dict(description="b", metal="silver", form="bar", unit_weight_oz=1.0, count=1, purchase_price=40.0))
+    view = stack.lens_view({a})
+    assert [p["id"] for p in view["pieces"]] == [a]
+    assert view["lenses"]["usd"]["total"]["pieces_total"] == 1
+
+
+def test_lens_paid_is_always_cash_with_purchase_gsr():
+    """Price paid is shown in cash in EVERY lens, with the purchase-date GSR
+    (gold spot / silver spot then) beside it; Change still uses the
+    lens-denominated paid."""
+    res = stack.compute_lens(_LENS_PIECES, _LENS_SPOT)
+    for lens in ("usd", "gold", "silver"):
+        rows = res["lenses"][lens]["rows"]
+        assert [r["paid_usd"] for r in rows] == [1240, 820, 455, 165]
+        assert round(rows[0]["gsr_at_purchase"], 1) == 46.5   # 5300 / 114
+        assert round(rows[2]["gsr_at_purchase"], 1) == 82.7   # 4050 / 49
+        assert rows[3]["gsr_at_purchase"] is None             # no spots -> no GSR, not a guess
+        assert res["lenses"][lens]["total"]["paid_usd"] == 2680
+        assert res["lenses"][lens]["total"]["pieces_with_paid_usd"] == 4
+    assert res["lenses"]["silver"]["total"]["change_pct"] == -9.5  # unchanged
+
+
+def test_lens_gsr_approx_when_either_spot_is_a_daily_close():
+    p = [dict(_LENS_PIECES[0], gold_spot_source="captured", silver_spot_source="daily_close"),
+         dict(_LENS_PIECES[1], gold_spot_source="manual", silver_spot_source="captured")]
+    rows = stack.compute_lens(p, _LENS_SPOT)["lenses"]["usd"]["rows"]
+    assert rows[0]["gsr_approx"] is True and rows[1]["gsr_approx"] is False

@@ -65,6 +65,52 @@ CREATE TABLE IF NOT EXISTS gold_inventory_depository (
     PRIMARY KEY (date, depository)
 );
 
+CREATE TABLE IF NOT EXISTS comex_vault_flow (
+    metal TEXT NOT NULL,            -- 'XAG' | 'XAU'
+    depository TEXT NOT NULL,       -- exactly as metalcharts/CME prints it
+    report_date TEXT NOT NULL,      -- upstream `date` (the report's date)
+    activity_date TEXT,             -- upstream `activityDate` (day the movement happened)
+    reg_prev REAL, reg_received REAL, reg_withdrawn REAL, reg_net REAL, reg_adjustment REAL, reg_today REAL,
+    elig_prev REAL, elig_received REAL, elig_withdrawn REAL, elig_net REAL, elig_adjustment REAL, elig_today REAL,
+    total_prev REAL, total_received REAL, total_withdrawn REAL, total_net REAL, total_adjustment REAL, total_today REAL,
+    PRIMARY KEY (metal, depository, report_date)
+);
+
+CREATE TABLE IF NOT EXISTS comex_depository (
+    depository_name TEXT PRIMARY KEY,   -- base name as CME prints it (variants like "- ENHANCED DELIVERY" stripped)
+    display_name TEXT,
+    operator TEXT,
+    parent_company TEXT,
+    parent_confidence TEXT,
+    metals_approved TEXT,               -- JSON array or NULL (unknown, not "none")
+    approval_notes TEXT
+);
+
+CREATE TABLE IF NOT EXISTS comex_depository_facility (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    depository_name TEXT NOT NULL,
+    address TEXT, city TEXT, state TEXT,
+    lat REAL, lon REAL,
+    coord_precision TEXT,               -- 'city' today: hand-entered centroids, not geocoded
+    address_source TEXT,
+    address_confidence TEXT,            -- exchange-published | regulator filing | third-party
+    note TEXT,
+    image_url TEXT, image_license TEXT, image_attribution TEXT
+);
+
+CREATE TABLE IF NOT EXISTS comex_depository_event (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    depository_name TEXT,               -- NULL when the event concerns no single current depository
+    event_date TEXT,                    -- NULL / approximate allowed
+    date_precision TEXT,                -- day | month | year
+    title TEXT NOT NULL,
+    summary TEXT,
+    confidence TEXT NOT NULL,           -- documented | reported | unverified
+    sources TEXT,                       -- JSON array
+    created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS gold_volume_oi (
     date TEXT PRIMARY KEY,
     open_interest REAL,
@@ -132,6 +178,21 @@ CREATE TABLE IF NOT EXISTS shfe_gold_warehouse (
     warrant_kg REAL,
     warrant_change_kg REAL,
     PRIMARY KEY (date, warehouse)
+);
+
+CREATE TABLE IF NOT EXISTS lbma_vault_holdings (
+    month TEXT PRIMARY KEY,        -- 'YYYY-MM' (month end), as the LBMA file labels it
+    gold_oz REAL,                  -- troy oz (file reports thousands of oz; converted at parse)
+    silver_oz REAL,
+    fetched_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS slv_snapshot (
+    as_of_date TEXT PRIMARY KEY,   -- the page's own "as of" date (trade-date basis), never the fetch day
+    ounces REAL,
+    tonnes REAL,
+    shares_outstanding REAL,
+    fetched_at TEXT DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS pslv_snapshot (
@@ -964,6 +1025,97 @@ def upsert_gold_depository_rows(rows: list[dict]):
         )
 
 
+_VAULT_FLOW_SIDES = (("reg", "registered"), ("elig", "eligible"), ("total", "total"))
+_VAULT_FLOW_FIELDS = ("prev", "received", "withdrawn", "net", "adjustment", "today")
+_VAULT_FLOW_UPSTREAM = {
+    "prev": "previous", "received": "received", "withdrawn": "withdrawn",
+    "net": "netChange", "adjustment": "adjustment", "today": "today",
+}
+VAULT_FLOW_COLS = ["metal", "depository", "report_date", "activity_date"] + [
+    f"{p}_{f}" for p, _ in _VAULT_FLOW_SIDES for f in _VAULT_FLOW_FIELDS
+]
+
+
+def upsert_vault_flow_rows(rows: list[dict]):
+    """Upsert per-vault line items (received/withdrawn/adjustment). Upsert, not
+    append-only: the same report_date is re-fetched every cycle and the
+    upstream may revise it. Past dates are never touched again because the
+    endpoint only ever serves the latest report."""
+    if not rows:
+        return
+    cols = ", ".join(VAULT_FLOW_COLS)
+    params = ", ".join(f":{c}" for c in VAULT_FLOW_COLS)
+    with get_conn() as conn:
+        conn.executemany(
+            f"INSERT OR REPLACE INTO comex_vault_flow ({cols}) VALUES ({params})", rows
+        )
+
+
+def get_vault_flow(metal: str, since: str | None = None, depository: str | None = None) -> list[dict]:
+    q = f"SELECT {', '.join(VAULT_FLOW_COLS)} FROM comex_vault_flow WHERE metal = ?"
+    args: list = [metal]
+    if since:
+        q += " AND report_date >= ?"
+        args.append(since)
+    if depository:
+        q += " AND depository = ?"
+        args.append(depository)
+    q += " ORDER BY report_date, depository"
+    with get_conn() as conn:
+        return [dict(r) for r in conn.execute(q, args).fetchall()]
+
+
+def replace_comex_depository_reference(depositories: list[dict], events: list[dict]):
+    """Replace-all load of the hand-maintained vault reference seed (same shape
+    as futures_margin_requirements: the seed file is the record)."""
+    import json as _json
+    with get_conn() as conn:
+        for t in ("comex_depository", "comex_depository_facility", "comex_depository_event"):
+            conn.execute(f"DELETE FROM {t}")
+        for d in depositories:
+            conn.execute(
+                """INSERT INTO comex_depository (depository_name, display_name, operator,
+                   parent_company, parent_confidence, metals_approved, approval_notes)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (d["depository_name"], d.get("display_name"), d.get("operator"),
+                 d.get("parent_company"), d.get("parent_confidence"),
+                 _json.dumps(d["metals_approved"]) if d.get("metals_approved") is not None else None,
+                 d.get("approval_notes")),
+            )
+            for f in d.get("facilities", []):
+                conn.execute(
+                    """INSERT INTO comex_depository_facility (depository_name, address, city, state,
+                       lat, lon, coord_precision, address_source, address_confidence, note,
+                       image_url, image_license, image_attribution)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (d["depository_name"], f.get("address"), f.get("city"), f.get("state"),
+                     f.get("lat"), f.get("lon"), f.get("coord_precision"), f.get("address_source"),
+                     f.get("address_confidence"), f.get("note"), f.get("image_url"),
+                     f.get("image_license"), f.get("image_attribution")),
+                )
+        for e in events:
+            conn.execute(
+                """INSERT INTO comex_depository_event (depository_name, event_date, date_precision,
+                   title, summary, confidence, sources) VALUES (?,?,?,?,?,?,?)""",
+                (e.get("depository_name"), e.get("event_date"), e.get("date_precision"),
+                 e["title"], e.get("summary"), e["confidence"], _json.dumps(e.get("sources", []))),
+            )
+
+
+def get_comex_depository_reference() -> dict:
+    import json as _json
+    with get_conn() as conn:
+        deps = [dict(r) for r in conn.execute("SELECT * FROM comex_depository ORDER BY display_name").fetchall()]
+        facs = [dict(r) for r in conn.execute("SELECT * FROM comex_depository_facility ORDER BY id").fetchall()]
+        evs = [dict(r) for r in conn.execute(
+            "SELECT * FROM comex_depository_event ORDER BY (event_date IS NULL), event_date, id").fetchall()]
+    for d in deps:
+        d["metals_approved"] = _json.loads(d["metals_approved"]) if d["metals_approved"] else None
+    for e in evs:
+        e["sources"] = _json.loads(e["sources"]) if e["sources"] else []
+    return {"depositories": deps, "facilities": facs, "events": evs}
+
+
 def get_gold_aggregate_history(limit: int | None = None) -> list[dict]:
     with get_conn() as conn:
         q = "SELECT date, total, registered, eligible, reg_eligible_ratio FROM gold_inventory_aggregate ORDER BY date"
@@ -1130,6 +1282,20 @@ def get_depository_history() -> list[dict]:
             """SELECT date, depository, registered, eligible, total
                FROM inventory_depository
                ORDER BY date"""
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_depository_snapshots_with_prev(metal: str) -> list[dict]:
+    """Per-vault daily rows INCLUDING the upstream's own previous-day balances
+    (prev_*). Used to derive day-over-day movement for days that predate
+    comex_vault_flow's line items."""
+    table = "gold_inventory_depository" if metal == "XAU" else "inventory_depository"
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"""SELECT date, depository, registered, eligible, total,
+                       prev_registered, prev_eligible, prev_total
+                FROM {table} ORDER BY date"""
         ).fetchall()
         return [dict(r) for r in rows]
 
@@ -2278,6 +2444,49 @@ def upsert_pslv_row(row: dict):
                VALUES (:date, :total_oz, :nav_per_unit, :total_nav, :units)""",
             row,
         )
+
+
+def upsert_lbma_vault_rows(rows: list[dict]):
+    """Upsert: LBMA can restate a published month."""
+    with get_conn() as conn:
+        conn.executemany(
+            """INSERT INTO lbma_vault_holdings (month, gold_oz, silver_oz)
+               VALUES (:month, :gold_oz, :silver_oz)
+               ON CONFLICT(month) DO UPDATE SET gold_oz=excluded.gold_oz,
+                 silver_oz=excluded.silver_oz, fetched_at=datetime('now')""",
+            rows,
+        )
+
+
+def get_lbma_vault_history() -> list[dict]:
+    with get_conn() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT month, gold_oz, silver_oz FROM lbma_vault_holdings ORDER BY month").fetchall()]
+
+
+def upsert_slv_row(row: dict):
+    """Upsert: iShares notes small differences between the webpage's trade-date
+    figure and later accounting figures, so a re-fetch may revise a day."""
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO slv_snapshot (as_of_date, ounces, tonnes, shares_outstanding)
+               VALUES (:as_of_date, :ounces, :tonnes, :shares_outstanding)
+               ON CONFLICT(as_of_date) DO UPDATE SET ounces=excluded.ounces,
+                 tonnes=excluded.tonnes, shares_outstanding=excluded.shares_outstanding,
+                 fetched_at=datetime('now')""",
+            row,
+        )
+
+
+def get_slv_history(since: str | None = None) -> list[dict]:
+    q = "SELECT as_of_date, ounces, tonnes, shares_outstanding FROM slv_snapshot"
+    args: list = []
+    if since:
+        q += " WHERE as_of_date >= ?"
+        args.append(since)
+    q += " ORDER BY as_of_date"
+    with get_conn() as conn:
+        return [dict(r) for r in conn.execute(q, args).fetchall()]
 
 
 def get_latest_pslv() -> dict | None:
