@@ -922,6 +922,39 @@ def test_value_history_metal_filter(tmp_db, tmp_stack_db):
     assert both[0]["melt_value"] == pytest.approx(260.0)
 
 
+
+def test_value_history_splits_value_and_oz_by_metal(tmp_db, tmp_stack_db):
+    """Charts pane stacks silver and gold value: each row carries per-metal
+    oz and value that sum to melt_value."""
+    db_module.upsert_settlement_price_rows("XAG_YAHOO_DAILY_CLOSE", [
+        {"date": "2026-01-05", "price": 30.0, "session": "daily"},
+    ])
+    db_module.upsert_settlement_price_rows("XAU_YAHOO_DAILY_CLOSE", [
+        {"date": "2026-01-05", "price": 2000.0, "session": "daily"},
+    ])
+    stack.create_item(_base_fields(series="S", metal="silver", purchase_date="2026-01-05",
+                                   unit_weight_oz=1.0, gold_weight_oz=None, count=2, purchase_price=55.0))
+    stack.create_item(_base_fields(series="G", metal="gold", purchase_date="2026-01-05",
+                                   unit_weight_oz=0.1, silver_weight_oz=None, gold_weight_oz=None,
+                                   count=1, purchase_price=210.0))
+    r = stack.value_history()[0]
+    assert r["silver_oz"] == pytest.approx(2.0)
+    assert r["gold_oz"] == pytest.approx(0.1)
+    assert r["silver_value"] == pytest.approx(60.0)
+    assert r["gold_value"] == pytest.approx(200.0)
+    assert r["silver_value"] + r["gold_value"] == pytest.approx(r["melt_value"])
+
+
+def test_value_history_metal_leg_null_without_close(tmp_db, tmp_stack_db):
+    """A held metal with no close yet is NULL on its own leg, never 0; a
+    metal not held is a real 0."""
+    stack.create_item(_base_fields(series="S", metal="silver", purchase_date="2026-01-05",
+                                   unit_weight_oz=1.0, gold_weight_oz=None, count=1, purchase_price=30.0))
+    r = stack.value_history()[0]
+    assert r["silver_value"] is None
+    assert r["gold_value"] == 0
+    assert r["melt_value"] is None
+
 # --- Reference links ---------------------------------------------------
 
 

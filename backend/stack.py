@@ -906,11 +906,19 @@ def value_history(
         # NULL melt if a metal we actually hold has no real close as-of this week.
         missing = (cum_silver_oz and s_close is None) or (cum_gold_oz and g_close is None)
         melt = None if missing else cum_silver_oz * (s_close or 0) + cum_gold_oz * (g_close or 0)
+        # Per-metal split (Charts pane stacks silver and gold value). Each
+        # leg is NULL only if that metal is held and has no close yet.
+        silver_value = None if (cum_silver_oz and s_close is None) else round(cum_silver_oz * (s_close or 0), 2)
+        gold_value = None if (cum_gold_oz and g_close is None) else round(cum_gold_oz * (g_close or 0), 2)
         rows.append({
             "date": week,
             "spend": round(cum_spend, 2),
             "melt_value": None if melt is None else round(melt, 2),
             "gain": None if melt is None else round(melt - cum_spend, 2),
+            "silver_oz": round(cum_silver_oz, 4),
+            "gold_oz": round(cum_gold_oz, 4),
+            "silver_value": silver_value,
+            "gold_value": gold_value,
         })
     return rows
 

@@ -309,6 +309,10 @@ class StackValueHistoryPoint(BaseModel):
     spend: float
     melt_value: float | None = None
     gain: float | None = None
+    silver_oz: float = 0.0
+    gold_oz: float = 0.0
+    silver_value: float | None = None
+    gold_value: float | None = None
 
 
 class StackValueHistoryResponse(BaseModel):
