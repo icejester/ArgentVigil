@@ -1,11 +1,13 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
-  ResponsiveContainer, PieChart, Pie, Cell, AreaChart, Area,
-  XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine,
+  ResponsiveContainer, PieChart, Pie, Cell, ComposedChart, Area, Line,
+  XAxis, YAxis, CartesianGrid, Tooltip,
 } from "recharts";
-import { VAULT_COLORS, TEXT_MUTED, TEXT_SUBTLE } from "./palette";
+import { TEXT_MUTED, TEXT_SUBTLE } from "./palette";
 import { apiFetch } from "./api_client";
 import { resizeImage } from "./image_resize";
+import { evaluatePurchase } from "./purchase_eval";
+import { WIN_COLOR, LOSS_COLOR } from "./money_supply_shared";
 import {
   LensBar, useLens, lensRow, lensGroupTotals,
   fmtLensAmount, fmtLensChange, lensMeltStyle,
@@ -160,11 +162,6 @@ function fmtOz(v) {
 function fmtOzBare(v) {
   if (v === null || v === undefined) return "—";
   return v.toLocaleString(undefined, { maximumFractionDigits: 4 });
-}
-
-function fmtPct(v) {
-  if (v === null || v === undefined) return "";
-  return ` (${v >= 0 ? "+" : ""}${v.toFixed(1)}%)`;
 }
 
 const SERIES_CUSTOM_SENTINEL = "__custom__";
@@ -426,14 +423,26 @@ export default function StackTracker() {
     if (view === "list") refresh();
   }, [view, refresh]);
 
+  // The list view stays mounted (hidden) while an item or the Add form is
+  // open, so Back returns to exactly where you were: open/closed panes,
+  // drilled-into group, sort, selection. Only the scroll position needs
+  // restoring by hand, since hiding the list collapses the page.
+  const listScrollY = useRef(0);
+  function leaveList(nextView) {
+    listScrollY.current = window.scrollY;
+    setView(nextView);
+    window.scrollTo(0, 0);
+  }
+
   function openItem(id) {
     setActiveItemId(id);
-    setView("detail");
+    leaveList("detail");
   }
 
   function backToList() {
     setActiveItemId(null);
     setView("list");
+    requestAnimationFrame(() => window.scrollTo(0, listScrollY.current));
   }
 
   function switchGroupBy(nextGroupBy) {
@@ -494,192 +503,196 @@ export default function StackTracker() {
   const [lensGrams, setLensGrams] = useState(false);
   const lensState = useLens(filteredItems.map((i) => i.id), items.length, items);
   const lensCtx = { state: lensState, lens, grams: lensGrams };
+  const [showEvaluator, setShowEvaluator] = useState(false);
 
   return (
     <div className="app-shell">
-      <details className="collapsible-pane" open>
-        <summary className="collapsible-pane-title">
+      <div className="comex-panel">
+        <div className="comex-panel-header">
           <span>Stack</span>
-        </summary>
-        <div className="collapsible-pane-body">
           {view === "list" && (
-            <div>
-              <SummaryStrip summary={summary} />
-              <LensBar lensState={lensState} lens={lens} setLens={setLens} grams={lensGrams} setGrams={setLensGrams} onBackfilled={refresh} />
-              <div className="research-input-row" style={{ margin: "12px 0", flexWrap: "wrap" }}>
-                <button type="button" onClick={() => setView("add")}>+ Add</button>
-                <label className="form-inline-label">
-                  Group by
-                  <select
-                    value={groupBy}
-                    onChange={(e) => switchGroupBy(e.target.value)}
-                  >
-                    {GROUP_BY_OPTIONS.map((o) => (
-                      <option key={o.key} value={o.key}>{o.label}</option>
+            <button type="button" onClick={() => setShowEvaluator((v) => !v)} aria-expanded={showEvaluator}>
+              {showEvaluator ? "✕ Close evaluator" : "Evaluate a purchase"}
+            </button>
+          )}
+        </div>
+        <div hidden={view !== "list"}>
+            <DcaStrip
+              summary={summary}
+              items={filteredItems}
+              metalFilter={metalFilter}
+              formFilter={formFilter}
+              selectedSeries={selectedSeries}
+              allSeriesNames={allSeriesNames}
+            />
+            <HoldingsLine summary={summary} />
+            {showEvaluator && <PurchaseEvaluator summary={summary} />}
+
+            <StackCharts
+              items={filteredItems}
+              metalFilter={metalFilter}
+              formFilter={formFilter}
+              dateFromFilter={dateFromFilter}
+              dateToFilter={dateToFilter}
+              selectedSeries={selectedSeries}
+              allSeriesNames={allSeriesNames}
+              onToggleSeries={(name) =>
+                setSelectedSeries((prev) => {
+                  const base = prev ?? new Set(allSeriesNames);
+                  const next = new Set(base);
+                  if (next.has(name)) next.delete(name);
+                  else next.add(name);
+                  // Never let the pane go fully empty — toggling off the
+                  // last one snaps back to all-on.
+                  return next.size === 0 ? new Set(allSeriesNames) : next;
+                })
+              }
+              onSelectOnly={(name) => setSelectedSeries(new Set([name]))}
+              onSelectAll={() => setSelectedSeries(new Set(allSeriesNames))}
+            />
+
+            <details className="collapsible-pane">
+              <summary className="collapsible-pane-title">Purchase history</summary>
+              <div className="collapsible-pane-body">
+                <LensBar lensState={lensState} lens={lens} setLens={setLens} grams={lensGrams} setGrams={setLensGrams} onBackfilled={refresh} />
+                <div className="research-input-row" style={{ margin: "12px 0", flexWrap: "wrap" }}>
+                  <button type="button" onClick={() => leaveList("add")}>+ Add</button>
+                  <label className="form-inline-label">
+                    Group by
+                    <select
+                      value={groupBy}
+                      onChange={(e) => switchGroupBy(e.target.value)}
+                    >
+                      {GROUP_BY_OPTIONS.map((o) => (
+                        <option key={o.key} value={o.key}>{o.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <select value={metalFilter} onChange={(e) => setMetalFilter(e.target.value)}>
+                    <option value="all">All metals</option>
+                    <option value="silver">Silver</option>
+                    <option value="gold">Gold</option>
+                  </select>
+                  <select value={formFilter} onChange={(e) => setFormFilter(e.target.value)}>
+                    <option value="all">All forms</option>
+                    {FORMS.map((f) => (
+                      <option key={f} value={f}>{f[0].toUpperCase() + f.slice(1)}</option>
                     ))}
                   </select>
-                </label>
-                <select value={metalFilter} onChange={(e) => setMetalFilter(e.target.value)}>
-                  <option value="all">All metals</option>
-                  <option value="silver">Silver</option>
-                  <option value="gold">Gold</option>
-                </select>
-                <select value={formFilter} onChange={(e) => setFormFilter(e.target.value)}>
-                  <option value="all">All forms</option>
-                  {FORMS.map((f) => (
-                    <option key={f} value={f}>{f[0].toUpperCase() + f.slice(1)}</option>
-                  ))}
-                </select>
-                <label className="form-inline-label">
-                  From
-                  <input type="date" value={dateFromFilter} onChange={(e) => setDateFromFilter(e.target.value)} />
-                </label>
-                <label className="form-inline-label">
-                  To
-                  <input type="date" value={dateToFilter} onChange={(e) => setDateToFilter(e.target.value)} />
-                </label>
-                {(dateFromFilter || dateToFilter) && (
-                  <button type="button" onClick={() => { setDateFromFilter(""); setDateToFilter(""); }}>
-                    Clear dates
-                  </button>
+                  <label className="form-inline-label">
+                    From
+                    <input type="date" value={dateFromFilter} onChange={(e) => setDateFromFilter(e.target.value)} />
+                  </label>
+                  <label className="form-inline-label">
+                    To
+                    <input type="date" value={dateToFilter} onChange={(e) => setDateToFilter(e.target.value)} />
+                  </label>
+                  {(dateFromFilter || dateToFilter) && (
+                    <button type="button" onClick={() => { setDateFromFilter(""); setDateToFilter(""); }}>
+                      Clear dates
+                    </button>
+                  )}
+                  <select value={photoFilter} onChange={(e) => setPhotoFilter(e.target.value)}>
+                    <option value="all">All items</option>
+                    <option value="has">📷 Has photos</option>
+                    <option value="none">No photos</option>
+                  </select>
+                </div>
+                <div className="comex-panel-note" style={{ margin: "-4px 0 8px" }}>
+                  Form: {FORMS.map((f) => `${formIcon(f)} ${f[0].toUpperCase() + f.slice(1)}`).join("  ·  ")}
+                  {"  —  color: "}
+                  <span style={{ color: metalIconColor("gold") }}>● gold</span>
+                  {" / "}
+                  <span style={{ color: metalIconColor("silver") }}>● silver</span>
+                </div>
+
+                {groupBy === "none" && (
+                  <ItemList lensCtx={lensCtx} items={filteredItems} error={listError} onOpen={openItem} onBulkUpdated={refresh} knownSeries={knownSeriesNames} knownSubTypes={knownSubTypeNames} />
                 )}
-                <select value={photoFilter} onChange={(e) => setPhotoFilter(e.target.value)}>
-                  <option value="all">All items</option>
-                  <option value="has">📷 Has photos</option>
-                  <option value="none">No photos</option>
-                </select>
-              </div>
-              <div className="comex-panel-note" style={{ margin: "-4px 0 8px" }}>
-                Form: {FORMS.map((f) => `${formIcon(f)} ${f[0].toUpperCase() + f.slice(1)}`).join("  ·  ")}
-                {"  —  color: "}
-                <span style={{ color: metalIconColor("gold") }}>● gold</span>
-                {" / "}
-                <span style={{ color: metalIconColor("silver") }}>● silver</span>
-              </div>
 
-              {groupBy === "none" && (
-                <ItemList lensCtx={lensCtx} items={filteredItems} error={listError} onOpen={openItem} onBulkUpdated={refresh} knownSeries={knownSeriesNames} knownSubTypes={knownSubTypeNames} />
-              )}
-
-              {/* Level 1: top-level groups (Date/Series/Metal/Form). */}
-              {groupBy !== "none" && !activeSeriesGroupIds && !activeGroupIds && (
-                <GroupList
-                  lensCtx={lensCtx}
-                  groups={groupItemsBy(filteredItems, groupBy)}
-                  error={listError}
-                  onOpenGroup={handleOpenGroup}
-                />
-              )}
-
-              {/* Level 2 (series only): sub_type breakdown within the
-                  clicked series — only reached when that series has 2+
-                  distinct sub_type values (see handleOpenGroup); a series
-                  with no real sub_type variation skips straight to Level 3. */}
-              {groupBy === "series" && activeSeriesGroupIds && !activeGroupIds && (
-                <div>
-                  <button type="button" onClick={backToSeriesGroups}>← Back to series groups</button>
-                  <div className="comex-panel-note" style={{ margin: "4px 0" }}>{activeSeriesLabel}</div>
+                {/* Level 1: top-level groups (Date/Series/Metal/Form). */}
+                {groupBy !== "none" && !activeSeriesGroupIds && !activeGroupIds && (
                   <GroupList
+                    key={groupBy}
+                    byDate={groupBy === "date"}
                     lensCtx={lensCtx}
-                    groups={groupItemsBy(filteredItems.filter((i) => activeSeriesGroupIds.includes(i.id)), "sub_type")}
+                    groups={groupItemsBy(filteredItems, groupBy)}
                     error={listError}
-                    onOpenGroup={(g) => setActiveGroupIds(g.item_ids)}
+                    onOpenGroup={handleOpenGroup}
                   />
-                </div>
-              )}
+                )}
 
-              {/* Level 3 (or Level 2 for non-series dimensions): the actual items. */}
-              {groupBy !== "none" && activeGroupIds && (
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => (activeSeriesGroupIds ? setActiveGroupIds(null) : backToSeriesGroups())}
-                  >
-                    ← Back to {activeSeriesGroupIds ? activeSeriesLabel : GROUP_BY_OPTIONS.find((o) => o.key === groupBy)?.label.toLowerCase()}
-                  </button>
-                  <ItemList
-                    lensCtx={lensCtx}
-                    items={filteredItems.filter((i) => activeGroupIds.includes(i.id))}
-                    error={listError}
-                    onOpen={openItem}
-                    onBulkUpdated={refresh}
-                    knownSeries={knownSeriesNames}
-                    knownSubTypes={knownSubTypeNames}
-                  />
-                </div>
-              )}
+                {/* Level 2 (series only): sub_type breakdown within the
+                    clicked series — only reached when that series has 2+
+                    distinct sub_type values (see handleOpenGroup); a series
+                    with no real sub_type variation skips straight to Level 3. */}
+                {groupBy === "series" && activeSeriesGroupIds && !activeGroupIds && (
+                  <div>
+                    <button type="button" onClick={backToSeriesGroups}>← Back to series groups</button>
+                    <div className="comex-panel-note" style={{ margin: "4px 0" }}>{activeSeriesLabel}</div>
+                    <GroupList
+                      lensCtx={lensCtx}
+                      groups={groupItemsBy(filteredItems.filter((i) => activeSeriesGroupIds.includes(i.id)), "sub_type")}
+                      error={listError}
+                      onOpenGroup={(g) => setActiveGroupIds(g.item_ids)}
+                    />
+                  </div>
+                )}
 
-              <DcaStrip
-                summary={summary}
-                items={filteredItems}
-                metalFilter={metalFilter}
-                formFilter={formFilter}
-                selectedSeries={selectedSeries}
-                allSeriesNames={allSeriesNames}
-              />
-              <StackCharts
-                seriesGroups={groupItemsBy(filteredItems, "series")}
-                items={filteredItems}
-                metalFilter={metalFilter}
-                formFilter={formFilter}
-                dateFromFilter={dateFromFilter}
-                dateToFilter={dateToFilter}
-                selectedSeries={selectedSeries}
-                allSeriesNames={allSeriesNames}
-                onToggleSeries={(name) =>
-                  setSelectedSeries((prev) => {
-                    const base = prev ?? new Set(allSeriesNames);
-                    const next = new Set(base);
-                    if (next.has(name)) next.delete(name);
-                    else next.add(name);
-                    // Never let the pane go fully empty — toggling off the
-                    // last one snaps back to all-on.
-                    return next.size === 0 ? new Set(allSeriesNames) : next;
-                  })
-                }
-                onSelectOnly={(name) => setSelectedSeries(new Set([name]))}
-                onSelectAll={() => setSelectedSeries(new Set(allSeriesNames))}
-              />
-            </div>
-          )}
-          {view === "detail" && <ItemDetail itemId={activeItemId} onBack={backToList} knownSeries={knownSeriesNames} knownSubTypes={knownSubTypeNames} />}
-          {view === "add" && <AddForm onDone={backToList} onCancel={backToList} knownSeries={knownSeriesNames} knownSubTypes={knownSubTypeNames} />}
+                {/* Level 3 (or Level 2 for non-series dimensions): the actual items. */}
+                {groupBy !== "none" && activeGroupIds && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => (activeSeriesGroupIds ? setActiveGroupIds(null) : backToSeriesGroups())}
+                    >
+                      ← Back to {activeSeriesGroupIds ? activeSeriesLabel : GROUP_BY_OPTIONS.find((o) => o.key === groupBy)?.label.toLowerCase()}
+                    </button>
+                    <ItemList
+                      lensCtx={lensCtx}
+                      items={filteredItems.filter((i) => activeGroupIds.includes(i.id))}
+                      error={listError}
+                      onOpen={openItem}
+                      onBulkUpdated={refresh}
+                      knownSeries={knownSeriesNames}
+                      knownSubTypes={knownSubTypeNames}
+                    />
+                  </div>
+                )}
+              </div>
+            </details>
         </div>
-      </details>
+        {view === "detail" && <ItemDetail itemId={activeItemId} onBack={backToList} knownSeries={knownSeriesNames} knownSubTypes={knownSubTypeNames} />}
+        {view === "add" && <AddForm onDone={backToList} onCancel={backToList} knownSeries={knownSeriesNames} knownSubTypes={knownSubTypeNames} />}
+      </div>
     </div>
   );
 }
 
 // --- List view -------------------------------------------------------
 
-function SummaryStrip({ summary }) {
+// Second row of the Stack panel: ounces held (left) and current melt
+// value (right) — melt only, at live spot, so numismatic value is not
+// included. Nulls show "—", never 0.
+function HoldingsLine({ summary }) {
   if (!summary) return null;
+  const melt = summary.value_by_metal;
+  // A held metal with no live spot makes the total unknown, not partial.
+  const missingSpot =
+    (summary.total_silver_oz > 0 && summary.spot_silver == null) ||
+    (summary.total_gold_oz > 0 && summary.spot_gold == null);
+  const meltTotal = missingSpot ? null : (melt?.silver || 0) + (melt?.gold || 0);
+  const label = { color: TEXT_SUBTLE, fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em" };
   return (
-    <div className="comex-panel-header">
-      <div>
-        <div className="comex-panel-note">Total spent</div>
-        <div>{fmtUsd(summary.total_spent)}</div>
-      </div>
-      <div>
-        <div className="comex-panel-note">Unrealized gain/loss</div>
-        <div>
-          {fmtUsd(summary.total_unrealized_gain)}
-          {summary.total_unrealized_gain_pct !== null && summary.total_unrealized_gain_pct !== undefined
-            ? ` (${summary.total_unrealized_gain_pct.toFixed(1)}%)`
-            : ""}
-        </div>
-      </div>
-      <div>
-        <div className="comex-panel-note">Current value</div>
-        <div>{fmtUsd(summary.total_current_value)}</div>
-      </div>
-      <div>
-        <div className="comex-panel-note">Held</div>
-        <div>
-          {fmtOz(summary.total_silver_oz)} Ag{fmtPct(summary.silver_gain_pct)} /{" "}
-          {fmtOz(summary.total_gold_oz)} Au{fmtPct(summary.gold_gain_pct)}
-        </div>
-      </div>
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12, flexWrap: "wrap", padding: "0 2px" }}>
+      <span style={{ fontSize: 15 }}>
+        <span style={label}>Ounces held </span>
+        {fmtOz(summary.total_silver_oz)} Ag / {fmtOz(summary.total_gold_oz)} Au
+      </span>
+      <span style={{ fontSize: 15, textAlign: "right" }}>
+        <span style={label}>Current melt value </span>
+        {fmtUsd(meltTotal)}
+      </span>
     </div>
   );
 }
@@ -778,122 +791,295 @@ function DcaStrip({ summary, items, metalFilter, formFilter, selectedSeries, all
   );
 }
 
-// Custom label — direct % labels on pie slices (per the dataviz skill's
-// requirement that a CVD-adjacent-pair color pair only ships with a
-// secondary encoding; this app's shared VAULT_COLORS palette is reused
-// here for consistency with every other pie in AV, so direct labels carry
-// the identity that color-alone can't guarantee).
-function pieSliceLabel({ percent }) {
-  return percent >= 0.04 ? `${(percent * 100).toFixed(0)}%` : "";
-}
+// Purchase Evaluator (specs/purchase-evaluator-spec.md) — a what-if
+// sanity check: "how will this purchase change my DCA?" Nothing is
+// persisted. Scope is always the whole metal (every Ag or every Au item,
+// never the tab's filters), read from portfolio_summary so "DCA now"
+// matches the unfiltered DCA strip. Price is all-in (shipping/tax
+// included). DCA after is green when it goes down, red when it goes up,
+// with an arrow + signed change so color is never the only cue.
+function PurchaseEvaluator({ summary }) {
+  const [metal, setMetal] = useState("silver");
+  const [qty, setQty] = useState("1");
+  const [unitPick, setUnitPick] = useState("1");
+  const [unitCustom, setUnitCustom] = useState("");
+  const [priceMode, setPriceMode] = useState("total");
+  const [price, setPrice] = useState("");
+  const [spotOverride, setSpotOverride] = useState({ silver: "", gold: "" });
 
-function SeriesPieTooltip({ active, payload }) {
-  if (!active || !payload?.length) return null;
-  const d = payload[0].payload;
-  return (
-    <div style={{ background: "#1a1f2b", border: "1px solid #2e3547", padding: "6px 10px" }}>
-      <div style={{ color: "#c8d0de", fontWeight: 600 }}>{d.name}</div>
-      <div style={{ color: TEXT_MUTED }}>{fmtOz(d.value)}</div>
-    </div>
-  );
-}
+  if (!summary) return null;
+  const liveSpot = metal === "silver" ? summary.spot_silver : summary.spot_gold;
+  const userSpot = spotOverride[metal];
+  const spot = userSpot !== "" ? parseFloat(userSpot) : liveSpot;
+  const pileOz = metal === "silver" ? summary.total_silver_oz : summary.total_gold_oz;
+  const pileDca = metal === "silver" ? summary.silver_dca : summary.gold_dca;
+  const spent = pileDca !== null && pileDca !== undefined && pileOz ? pileDca * pileOz : null;
+  const unitOz = unitPick === "custom" ? unitCustom : unitPick;
+  const qtyN = parseFloat(qty);
+  const priceN = price === "" ? null : parseFloat(price);
+  const totalPrice =
+    priceN === null || !Number.isFinite(priceN) ? null
+      : priceMode === "total" ? priceN
+        : Number.isFinite(qtyN) ? priceN * qtyN : null;
+  const r = evaluatePurchase({ spent, oz: pileOz, qty, unitOz, price: totalPrice, spot });
 
-function GapTooltip({ active, payload, label }) {
-  if (!active || !payload?.length) return null;
-  const gap = payload[0].value;
+  const dcaColor = r.direction === "down" ? WIN_COLOR : r.direction === "up" ? LOSS_COLOR : TEXT_MUTED;
+  const arrow = r.direction === "down" ? "▼" : r.direction === "up" ? "▲" : r.direction === "flat" ? "=" : "";
+  const metalLabel = metal === "silver" ? "silver" : "gold";
+  const label = { fontSize: 11, color: TEXT_SUBTLE, textTransform: "uppercase", letterSpacing: "0.06em", fontWeight: 600 };
+  const big = { fontSize: 20, fontWeight: 700 };
+
+  const cell = { display: "flex", flexDirection: "column", gap: 2 };
   return (
-    <div style={{ background: "#1a1f2b", border: "1px solid #2e3547", padding: "6px 10px" }}>
-      <div style={{ color: "#c8d0de", fontWeight: 600 }}>{label}</div>
-      <div style={{ color: gap >= 0 ? "#4caf76" : "#e05252" }}>
-        {gap >= 0 ? "+" : ""}{fmtUsd(gap)} vs. cost basis
+    <div style={{ border: "1px solid #2e3547", borderRadius: 6, padding: "14px 16px", background: "#10141b" }}>
+      <div className="comex-panel-header" style={{ marginBottom: 12 }}>
+        <span>Evaluate a purchase</span>
+        <span className="comex-panel-note" style={{ textTransform: "none", letterSpacing: 0, fontWeight: 400 }}>
+          What-if only — nothing is saved
+        </span>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(260px, 360px) 1fr", gap: 28, alignItems: "start" }}>
+        {/* Inputs */}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          <FormField label="Metal">
+            <select className="stack-combo-select" value={metal} onChange={(e) => setMetal(e.target.value)}>
+              {METALS.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          </FormField>
+          <FormField label="Quantity">
+            <input className="research-input" type="number" min="1" value={qty} onChange={(e) => setQty(e.target.value)} />
+          </FormField>
+          <FormField label="Weight each (fine oz)">
+            <select className="stack-combo-select" value={unitPick} onChange={(e) => setUnitPick(e.target.value)}>
+              {UNIT_WEIGHT_QUICK_PICKS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+            </select>
+          </FormField>
+          {unitPick === "custom" ? (
+            <FormField label="oz per unit">
+              <input className="research-input" type="number" step="0.0001" value={unitCustom} onChange={(e) => setUnitCustom(e.target.value)} />
+            </FormField>
+          ) : <div />}
+          <FormField label="Price, all-in">
+            <select className="stack-combo-select" value={priceMode} onChange={(e) => setPriceMode(e.target.value)}>
+              <option value="total">Total</option>
+              <option value="unit">Per unit</option>
+            </select>
+          </FormField>
+          <FormField label={priceMode === "total" ? "Total ($)" : "Per unit ($)"}>
+            <input className="research-input" type="number" step="0.01" min="0" value={price} onChange={(e) => setPrice(e.target.value)} />
+            {totalPrice !== null && priceMode === "unit" && <span className="comex-panel-note">= {fmtUsd(totalPrice)} total</span>}
+            {totalPrice !== null && priceMode === "total" && Number.isFinite(qtyN) && qtyN > 0 && (
+              <span className="comex-panel-note">= {fmtUsd(totalPrice / qtyN)} each</span>
+            )}
+          </FormField>
+          <FormField label={userSpot !== "" ? "Your spot ($/oz)" : "Spot ($/oz, live)"}>
+            <div style={{ display: "flex", gap: 4 }}>
+              <input
+                className="research-input" type="number" step="0.01" min="0"
+                placeholder={liveSpot != null ? String(liveSpot) : "no live spot"}
+                value={userSpot !== "" ? userSpot : liveSpot ?? ""}
+                onChange={(e) => setSpotOverride((prev) => ({ ...prev, [metal]: e.target.value }))}
+              />
+              {userSpot !== "" && (
+                <button type="button" onClick={() => setSpotOverride((prev) => ({ ...prev, [metal]: "" }))} title="Use live spot">↺</button>
+              )}
+            </div>
+          </FormField>
+        </div>
+
+        {/* Results */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div style={cell}>
+            <div style={label}>All {metalLabel} DCA</div>
+            <div style={big}>
+              <span>{r.dcaNow !== null ? `${fmtUsd(r.dcaNow)}/oz` : "—"}</span>
+              <span style={{ color: TEXT_MUTED, margin: "0 8px" }}>→</span>
+              <span style={{ color: dcaColor }}>{r.dcaAfter !== null ? `${fmtUsd(r.dcaAfter)}/oz` : "—"}</span>
+            </div>
+            {r.dcaChange !== null && (
+              <div style={{ color: dcaColor, fontWeight: 600 }}>
+                {arrow} {r.dcaChange >= 0 ? "+" : "−"}{fmtUsd(Math.abs(r.dcaChange))}/oz
+                {r.dcaChangePct !== null && ` (${r.dcaChangePct >= 0 ? "+" : "−"}${Math.abs(r.dcaChangePct).toFixed(1)}%)`}
+              </div>
+            )}
+            {r.dcaNow === null && r.dcaAfter !== null && (
+              <div className="comex-panel-note">This would be your first {metalLabel}.</div>
+            )}
+            {r.dcaNeutralPrice !== null && (
+              <div className="comex-panel-note">Pay less than {fmtUsd(r.dcaNeutralPrice)} total and your DCA goes down.</div>
+            )}
+          </div>
+          <div style={cell}>
+            <div style={label}>Premium over spot</div>
+            <div style={big}>
+              {fmtUsd(r.premiumUsd)}
+              <span style={{ fontSize: 14, fontWeight: 400, color: TEXT_MUTED }}>
+                {r.premiumPerOz !== null ? `  ${fmtUsd(r.premiumPerOz)}/oz` : ""}
+                {r.premiumPct !== null ? ` · ${r.premiumPct.toFixed(1)}%` : ""}
+              </span>
+            </div>
+            <div className="comex-panel-note">
+              Melt {fmtUsd(r.meltNew)} at {spot != null && Number.isFinite(spot) ? `${fmtUsd(spot)}/oz` : "— (no spot)"}
+            </div>
+          </div>
+          {r.ozNew !== null && (
+            <div className="comex-panel-note">
+              {fmtOz(r.ozNew)} — {(r.shareOfPile * 100).toFixed(1)}% of your {metalLabel} after this purchase.
+              DCA covers every {metalLabel} item, regardless of the filters below.
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
 }
 
-function OzGrowthTooltip({ active, payload, label }) {
+// --- Charts pane (2026-12-30 rework) -----------------------------------
+// Pie = the stack today, in dollars (melt at live spot), one slice per
+// series, gold series in shades of yellow and silver series in shades of
+// grey so gold vs. silver reads at a glance. No date pin: always current.
+// History chart = cost basis vs. what the stack was worth each week (real
+// daily closes), with an Ounces view for size.
+
+// Endpoints of each metal's shade ramp, light to dark.
+const GOLD_RAMP = ["#f7e48a", "#8a6a14"];
+const SILVER_RAMP = ["#eef0f3", "#5d6472"];
+const GOLD_BASE = "#d4af37";
+const SILVER_BASE = "#a8afba";
+const COST_COLOR = "#c8d0de";
+
+function hexToRgb(h) {
+  const n = parseInt(h.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+// n evenly spaced shades from ramp[0] to ramp[1]; a single shade sits mid-ramp.
+function shadeRamp([from, to], n) {
+  const a = hexToRgb(from);
+  const b = hexToRgb(to);
+  return Array.from({ length: n }, (_, i) => {
+    const t = n === 1 ? 0.5 : i / (n - 1);
+    const c = a.map((v, k) => Math.round(v + (b[k] - v) * t));
+    return `#${c.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+  });
+}
+
+// One pie slice per (series, metal): a series holding both metals (e.g.
+// silver and gold Maple Leafs) gets a grey slice AND a yellow slice, never
+// one merged slice under whichever metal is bigger. Bimetallic items count
+// as gold. Items with no live melt value add nothing (never a guess); they
+// are only counted so the UI can say they were left out.
+function sliceTodayValues(items) {
+  const byKey = new Map();
+  for (const i of items) {
+    const name = i.series || i.description;
+    const metal = i.metal === "silver" ? "silver" : "gold";
+    const key = `${name}|${metal}`;
+    const g = byKey.get(key) || { key, name, metal, value: 0, oz: 0, unpriced: 0 };
+    if (i.total_weight_oz) g.oz += i.total_weight_oz;
+    if (i.melt_value == null) {
+      if (i.total_weight_oz) g.unpriced += 1;
+    } else {
+      g.value += i.melt_value;
+    }
+    byKey.set(key, g);
+  }
+  // Label a slice with its metal only when its series has both.
+  const metalsBySeries = new Map();
+  for (const g of byKey.values()) {
+    metalsBySeries.set(g.name, (metalsBySeries.get(g.name) || 0) + 1);
+  }
+  return [...byKey.values()].map((g) => ({
+    ...g,
+    label: metalsBySeries.get(g.name) > 1 ? `${g.name} (${g.metal})` : g.name,
+  }));
+}
+
+// Stable order and color per slice: gold slices first, then silver, each
+// largest-first, shaded light to dark within its family.
+function sliceColorsByMetal(slices) {
+  const order = [];
+  const colors = new Map();
+  for (const [metal, ramp] of [["gold", GOLD_RAMP], ["silver", SILVER_RAMP]]) {
+    const group = slices
+      .filter((s) => s.metal === metal)
+      .sort((a, b) => b.value - a.value || a.name.localeCompare(b.name));
+    const shades = shadeRamp(ramp, group.length);
+    group.forEach((s, i) => {
+      order.push(s.key);
+      colors.set(s.key, shades[i]);
+    });
+  }
+  return { order, colors };
+}
+
+function pieSliceLabel({ percent }) {
+  return percent >= 0.04 ? `${(percent * 100).toFixed(0)}%` : "";
+}
+
+function SeriesPieTooltip({ active, payload, total, measure }) {
   if (!active || !payload?.length) return null;
+  const d = payload[0].payload;
   return (
     <div style={{ background: "#1a1f2b", border: "1px solid #2e3547", padding: "6px 10px" }}>
-      <div style={{ color: "#c8d0de", fontWeight: 600 }}>{label} (click to pin)</div>
-      {payload.map((p) => (
-        <div key={p.dataKey} style={{ color: p.color }}>
-          {p.name}: {fmtOzBare(p.value)}
-        </div>
-      ))}
+      <div style={{ color: "#c8d0de", fontWeight: 600 }}>{d.name}</div>
+      <div style={{ color: TEXT_MUTED }}>
+        {measure === "oz" ? fmtOz(d.value) : fmtUsd(d.value)}{total ? ` · ${((d.value / total) * 100).toFixed(1)}%` : ""}
+      </div>
     </div>
   );
 }
 
-// Pie by series (oz-weighted — "what's my stack made of, by oz") plus an
-// area chart of the gap between cumulative spend and what the running oz
-// total is worth at TODAY's live spot — "am I up or down, and by how
-// much," shaded green above zero / red below, rather than making the
-// reader compare two crossing lines (the original two-line design the
-// user disliked).
-// As-of-date series composition, computed client-side from the full item
-// list (items already carry series/total_weight_oz/purchase_date — no
-// need for a dedicated backend route just to filter+regroup data the
-// frontend already has in full). Mirrors backend/stack.py's series_summary
-// grouping rule (fall back to description for un-seriesed items) so the
-// pinned-date pie and the live one group identically.
-function seriesCompositionAsOf(items, asOfDate) {
-  const filtered = asOfDate ? items.filter((i) => i.purchase_date && i.purchase_date <= asOfDate) : items;
-  const totals = new Map();
-  for (const item of filtered) {
-    if (!item.total_weight_oz) continue;
-    const key = item.series || item.description;
-    totals.set(key, (totals.get(key) || 0) + item.total_weight_oz);
-  }
-  return [...totals.entries()]
-    .map(([name, value]) => ({ name, value }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+const HISTORY_MODES = [
+  { key: "usd", label: "Dollars" },
+  { key: "silver_oz", label: "Silver oz" },
+  { key: "gold_oz", label: "Gold oz" },
+];
+
+const HISTORY_LEGEND = {
+  usd: [
+    { key: "silver_value", label: "Silver value", color: SILVER_BASE,
+      eli5: "What the silver you held that week was worth at that week's real silver close. Stacked under gold." },
+    { key: "gold_value", label: "Gold value", color: GOLD_BASE,
+      eli5: "What the gold you held that week was worth at that week's real gold close, stacked on top of silver. The top edge is the whole stack's melt value." },
+    { key: "spend", label: "Cost basis", color: COST_COLOR,
+      eli5: "Total you had paid by that week (all-in, as entered). It steps up on each purchase date. Stack above this line = worth more than you paid." },
+  ],
+  silver_oz: [
+    { key: "silver_oz", label: "Silver oz held", color: SILVER_BASE,
+      eli5: "Fine ounces of silver held as of each week. It only rises when you buy, so this is the size of the pile, not its value." },
+  ],
+  gold_oz: [
+    { key: "gold_oz", label: "Gold oz held", color: GOLD_BASE,
+      eli5: "Fine ounces of gold held as of each week. It only rises when you buy, so this is the size of the pile, not its value." },
+  ],
+};
+
+function HistoryTooltip({ active, payload, label, mode }) {
+  if (!active || !payload?.length) return null;
+  const r = payload[0].payload;
+  const line = (text, color) => <div style={{ color }}>{text}</div>;
+  return (
+    <div style={{ background: "#1a1f2b", border: "1px solid #2e3547", padding: "6px 10px" }}>
+      <div style={{ color: "#c8d0de", fontWeight: 600 }}>Week of {label}</div>
+      {mode === "usd" ? (
+        <>
+          {line(`Stack value: ${fmtUsd(r.melt_value)}`, "#c8d0de")}
+          {r.gold_oz > 0 && line(`  Gold: ${fmtUsd(r.gold_value)}`, GOLD_BASE)}
+          {r.silver_oz > 0 && line(`  Silver: ${fmtUsd(r.silver_value)}`, SILVER_BASE)}
+          {line(`Cost basis: ${fmtUsd(r.spend)}`, TEXT_MUTED)}
+          {r.gain != null && line(`${r.gain >= 0 ? "+" : ""}${fmtUsd(r.gain)} vs. cost`, r.gain >= 0 ? WIN_COLOR : LOSS_COLOR)}
+        </>
+      ) : mode === "silver_oz" ? (
+        line(`Silver held: ${fmtOz(r.silver_oz)}`, SILVER_BASE)
+      ) : (
+        line(`Gold held: ${fmtOz(r.gold_oz)}`, GOLD_BASE)
+      )}
+    </div>
+  );
 }
 
-// Cumulative oz over time, stacked by series — a client-side computation
-// (no backend route; items already carry series/total_weight_oz/
-// purchase_date in full) since this is a genuinely different shape from
-// stack.timeseries()'s per-metal cumulative rows: one running total per
-// series-key rather than one per metal. Returns { rows, seriesKeys } —
-// rows is one object per real purchase_date with every series-key's
-// running cumulative oz as of that date (present on every row, even 0,
-// so Recharts' stacked Area always has a value to stack), seriesKeys is
-// the stable list of series names found, sorted by CURRENT total (largest
-// band first) so the stack order stays meaningful rather than
-// alphabetical or insertion-order.
-function ozGrowthBySeries(items) {
-  const dated = items.filter((i) => i.purchase_date && i.total_weight_oz);
-  const byDate = new Map();
-  for (const item of dated) {
-    if (!byDate.has(item.purchase_date)) byDate.set(item.purchase_date, []);
-    byDate.get(item.purchase_date).push(item);
-  }
-  const dates = [...byDate.keys()].sort();
-  const cumulative = new Map(); // series key -> running oz
-  const rows = [];
-  for (const date of dates) {
-    for (const item of byDate.get(date)) {
-      const key = item.series || item.description;
-      cumulative.set(key, (cumulative.get(key) || 0) + item.total_weight_oz);
-    }
-    const row = { date };
-    for (const [key, value] of cumulative) row[key] = value;
-    rows.push(row);
-  }
-  // Backfill 0 for any series-key that didn't exist yet as of an earlier
-  // row — a stacked Area needs every key present on every row, not just
-  // from the date it first appears.
-  const seriesKeys = [...cumulative.keys()].sort((a, b) => (cumulative.get(b) || 0) - (cumulative.get(a) || 0));
-  for (const row of rows) {
-    for (const key of seriesKeys) if (!(key in row)) row[key] = 0;
-  }
-  return { rows, seriesKeys };
-}
-
-// Date-range presets for the Charts pane's two time-series charts
-// (oz-growth, cost-basis) — same shape/format as the CoT panel's
-// PAPER_GAMES_WINDOWS. `days: null` = All. `custom` reveals From/To
-// inputs. Default 1Y.
+// Date-range presets for the history chart (same format as the CoT
+// panel's). `days: null` = All. `custom` reveals From/To inputs.
 const STACK_CHART_WINDOWS = [
   { label: "1M", days: 30 },
   { label: "3M", days: 90 },
@@ -905,7 +1091,6 @@ const STACK_CHART_WINDOWS = [
 const STACK_CHART_DEFAULT_DAYS = 365;
 
 function StackCharts({
-  seriesGroups,
   items,
   metalFilter,
   formFilter,
@@ -917,14 +1102,17 @@ function StackCharts({
   onSelectOnly,
   onSelectAll,
 }) {
-  const [pinnedDate, setPinnedDate] = useState(null);
-  // Date-range window for the two time-series charts (oz-growth,
-  // cost-basis). `days` is a preset from STACK_CHART_WINDOWS, or the
-  // string "custom". Client-side filter only — no refetch; the pie is a
-  // composition snapshot and ignores this entirely.
+  // Window for the history chart only; the pie is always today.
   const [windowDays, setWindowDays] = useState(STACK_CHART_DEFAULT_DAYS);
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
+  const [mode, setMode] = useState("usd");
+  // Pie measure: "usd" (melt at live spot) or "oz" (fine ounces held).
+  const [pieMeasure, setPieMeasure] = useState("usd");
+  // Pie metal: "all", "gold" or "silver". Pie only; the history chart and
+  // DCA strip are unaffected.
+  const [pieMetal, setPieMetal] = useState("all");
+  const [clickedKey, setClickedKey] = useState(null);
   const customRangeIncomplete =
     windowDays === "custom" && (!customStart || !customEnd || customStart > customEnd);
   const cutoffStr =
@@ -939,36 +1127,30 @@ function StackCharts({
   const inWindow = (dateStr) =>
     (cutoffStr == null || dateStr >= cutoffStr) && (untilStr == null || dateStr <= untilStr);
 
-  // One legend, one selection set (from the parent) — every chart on this
-  // pane renders only the selected series and rebuilds when the set
-  // changes. Fall back to "all" if not seeded yet.
+  // One legend (under the pie), one selection set from the parent; both
+  // charts and the DCA strip show only the selected series.
   const sel = selectedSeries ?? new Set(allSeriesNames);
   const isAll = allSeriesNames.length > 0 && sel.size >= allSeriesNames.length;
 
-  // Stable color per series, keyed off the full series list so a series
-  // keeps its color regardless of which subset is currently shown.
-  const colorByName = new Map(allSeriesNames.map((n, i) => [n, VAULT_COLORS[i % VAULT_COLORS.length]]));
-
-  // `items` is already metal-filtered by the parent (the All/Silver/Gold
-  // dropdown). Which series actually have items under the current metal
-  // filter — used to dim dead legend rows and to scope the cost-basis
-  // fetch. A series a metal filter empties is still shown in the legend
-  // (so toggling it stays meaningful) but greyed.
+  // `items` is already filtered by the parent's metal/form/date filters.
+  const slices = sliceTodayValues(items);
+  const { order: sliceOrder, colors: colorByKey } = sliceColorsByMetal(slices);
+  const sliceByKey = new Map(slices.map((sl) => [sl.key, sl]));
+  // Legend: one row per series (the selection unit), in pie order, with a
+  // swatch per slice; series the filters empty stay listed, dimmed.
+  const swatchesByName = new Map();
+  for (const k of sliceOrder) {
+    const sl = sliceByKey.get(k);
+    swatchesByName.set(sl.name, [...(swatchesByName.get(sl.name) || []), colorByKey.get(k)]);
+  }
+  const legendNames = [...swatchesByName.keys(), ...allSeriesNames.filter((n) => !swatchesByName.has(n)).sort()];
   const seriesPresentUnderFilter = new Set(items.map((i) => i.series || i.description));
-  const selectedItems = items.filter((i) => sel.has(i.series || i.description));
-  // The series actually contributing data right now — selected AND present
-  // under the metal filter. This is what the cost-basis fetch asks for.
   const activeSeries = [...sel].filter((s) => seriesPresentUnderFilter.has(s)).sort();
-  const selKey = activeSeries.join("|"); // stable dep for the fetch effect
+  const selKey = activeSeries.join("|");
   const fetchesWholeStack =
     metalFilter === "all" && formFilter === "all" && !dateFromFilter && !dateToFilter && isAll;
 
-  // --- Cost-basis chart: REAL weekly history for the active series ---
-  // /api/stack/value-history/db takes repeatable ?series= and ?metal=/
-  // ?form=/?date_from=/?date_to= filters. Omit all of them (whole stack)
-  // only when All metals + All forms + no date range + all series are
-  // selected. Re-fetches whenever the selection, any filter, or the
-  // series list changes.
+  // --- History: real weekly value vs. cost for the active series ---
   const [valueHistory, setValueHistory] = useState(null);
   useEffect(() => {
     let cancelled = false;
@@ -981,7 +1163,6 @@ function StackCharts({
       if (dateFromFilter) params.push(`date_from=${dateFromFilter}`);
       if (dateToFilter) params.push(`date_to=${dateToFilter}`);
     }
-    // Nothing active under the current filters — show empty, skip the fetch.
     if (!fetchesWholeStack && activeSeries.length === 0) {
       setValueHistory([]);
       return;
@@ -1001,54 +1182,183 @@ function StackCharts({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selKey, metalFilter, formFilter, dateFromFilter, dateToFilter, fetchesWholeStack, allSeriesNames.length]);
 
-  // --- Pie: selected series only, snapped to a pinned date if set ---
-  const livePieData = seriesGroups
-    .filter((g) => g.total_weight_oz && sel.has(g.label))
-    .map((g) => ({ name: g.label, value: g.total_weight_oz }));
-  const pieSource = pinnedDate
-    ? seriesCompositionAsOf(selectedItems, pinnedDate)
-    : livePieData;
-  const pieData = pieSource.map((g) => ({ ...g, color: colorByName.get(g.name) || "#94a3b8" }));
+  // --- Pie: today's dollars, selected series only ---
+  const shown = slices.filter((sl) => sel.has(sl.name));
+  const pieData = sliceOrder
+    .map((k) => sliceByKey.get(k))
+    .map((sl) => ({ ...sl, amount: pieMeasure === "oz" ? sl.oz : sl.value }))
+    .filter((sl) => sel.has(sl.name) && sl.amount > 0 && (pieMetal === "all" || sl.metal === pieMetal))
+    .map((sl) => ({ name: sl.label, value: sl.amount, color: colorByKey.get(sl.key) }));
+  const pieTotal = pieData.reduce((t, d) => t + d.value, 0);
+  const amountOf = (sl) => (pieMeasure === "oz" ? sl.oz : sl.value);
+  const goldTotal = shown.filter((sl) => sl.metal === "gold").reduce((t, sl) => t + amountOf(sl), 0);
+  const silverTotal = shown.filter((sl) => sl.metal === "silver").reduce((t, sl) => t + amountOf(sl), 0);
+  const fmtPie = (v) => (pieMeasure === "oz" ? fmtOz(v) : fmtUsd(v));
+  const unpriced = shown.reduce((t, sl) => t + sl.unpriced, 0);
 
-  // --- Oz-growth chart: selected series' bands, windowed ---
-  const { rows: ozGrowthAll, seriesKeys: ozSeriesKeys } = ozGrowthBySeries(selectedItems);
-  const ozGrowthData = ozGrowthAll.filter((r) => inWindow(r.date));
-  const ozColorByKey = new Map(ozSeriesKeys.map((k) => [k, colorByName.get(k) || "#94a3b8"]));
-
-  function handleOzChartClick(state) {
-    const label = state?.activeLabel;
-    if (!label) return;
-    setPinnedDate((prev) => (prev === label ? null : label));
-  }
-
-  // Cost-basis chart: REAL weekly melt-value-minus-cost-basis for the
-  // selected series (from /api/stack/value-history/db — real historical
-  // daily closes back to 2006, not today's spot applied backward). Works
-  // for the whole stack (nothing filtered) and any selected subset alike;
-  // the route just takes a repeatable ?series= param.
-  const gapData = Array.isArray(valueHistory)
-    ? valueHistory.filter((r) => inWindow(r.date)).map((r) => ({ date: r.date, gap: r.gain }))
-    : [];
-  const gapLoading = valueHistory === null;
-
-  const gapValues = gapData.map((r) => r.gap).filter((v) => v !== null);
-  const gapMax = gapValues.length ? Math.max(...gapValues) : 0;
-  const gapMin = gapValues.length ? Math.min(...gapValues) : 0;
-  // Split-gradient offset: where zero falls in the [max, min] domain (SVG
-  // gradients paint top-to-bottom, so gapMax is offset 0%). All-positive
-  // or all-negative data clamps to a single solid color across the whole
-  // fill rather than a degenerate 0%/100% split.
-  const zeroOffset = gapMax === gapMin ? 0.5 : Math.max(0, Math.min(1, gapMax / (gapMax - gapMin)));
+  // --- History chart rows ---
+  const historyRows = Array.isArray(valueHistory) ? valueHistory.filter((r) => inWindow(r.date)) : [];
+  const historyLoading = valueHistory === null;
+  const heldSilver = historyRows.some((r) => r.silver_oz > 0);
+  const heldGold = historyRows.some((r) => r.gold_oz > 0);
+  const modes = HISTORY_MODES.filter(
+    (m) => m.key === "usd" || (m.key === "silver_oz" ? heldSilver : heldGold),
+  );
+  const activeMode = modes.some((m) => m.key === mode) ? mode : "usd";
+  const legend = HISTORY_LEGEND[activeMode].filter(
+    (e) => (e.key !== "silver_value" || heldSilver) && (e.key !== "gold_value" || heldGold),
+  );
+  const dim = (key) => clickedKey && clickedKey !== key;
+  const clickedEntry = legend.find((e) => e.key === clickedKey);
+  const latest = historyRows.length ? historyRows[historyRows.length - 1] : null;
 
   return (
     <details className="collapsible-pane" open>
       <summary className="collapsible-pane-title">Charts</summary>
-      <div className="collapsible-pane-body" style={{ display: "flex", flexWrap: "wrap", gap: 16 }}>
-        {/* Date-range window for the two time-series charts below — same
-            1M/3M/1Y/5Y/10Y/All/Custom format as the CoT/Money Supply
-            panels. Client-side filter only; the pie ignores it. */}
-        <div style={{ flex: "1 1 100%" }}>
-          <div className="comex-range-selector">
+      <div className="collapsible-pane-body" style={{ display: "flex", flexWrap: "wrap", gap: 24 }}>
+        <div style={{ flex: "1 1 320px", minWidth: 280 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
+            <div style={{ fontSize: 13, color: "#c8d0de", fontWeight: 600 }}>Your stack today</div>
+            <div className="comex-range-selector">
+              {[["all", "Both"], ["gold", "Gold"], ["silver", "Silver"]].map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={`comex-range-btn${pieMetal === k ? " comex-range-btn--active" : ""}`}
+                  onClick={() => setPieMetal(k)}
+                >
+                  {label}
+                </button>
+              ))}
+              <span style={{ width: 8 }} />
+              {[["usd", "Dollars"], ["oz", "Ounces"]].map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={`comex-range-btn${pieMeasure === k ? " comex-range-btn--active" : ""}`}
+                  onClick={() => setPieMeasure(k)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, margin: "4px 0" }}>
+            <span style={{ color: GOLD_BASE, visibility: pieMetal === "silver" ? "hidden" : undefined }}>
+              Gold {fmtPie(goldTotal)}{pieMetal === "all" && pieTotal ? ` · ${((goldTotal / pieTotal) * 100).toFixed(0)}%` : ""}
+            </span>
+            <span style={{ color: SILVER_BASE, visibility: pieMetal === "gold" ? "hidden" : undefined }}>
+              Silver {fmtPie(silverTotal)}{pieMetal === "all" && pieTotal ? ` · ${((silverTotal / pieTotal) * 100).toFixed(0)}%` : ""}
+            </span>
+          </div>
+          {pieData.length === 0 ? (
+            <div className="comex-empty">
+              {allSeriesNames.length === 0 ? "No weighed items yet." : pieMeasure === "oz" ? "No weighed items in the selected series — pick one below." : "Nothing priced in the selected series — pick one below."}
+            </div>
+          ) : (
+            <ResponsiveContainer width="100%" height={260}>
+              <PieChart>
+                <Pie
+                  data={pieData}
+                  dataKey="value"
+                  nameKey="name"
+                  cx="50%"
+                  cy="50%"
+                  startAngle={90}
+                  endAngle={-270}
+                  outerRadius={100}
+                  innerRadius={50}
+                  stroke="#141820"
+                  strokeWidth={2}
+                  label={pieSliceLabel}
+                  labelLine={false}
+                  isAnimationActive={false}
+                >
+                  {pieData.map((entry) => (
+                    <Cell key={entry.name} fill={entry.color} stroke="#141820" strokeWidth={2} />
+                  ))}
+                </Pie>
+                <Tooltip content={<SeriesPieTooltip total={pieTotal} measure={pieMeasure} />} />
+              </PieChart>
+            </ResponsiveContainer>
+          )}
+          <div className="comex-panel-note" style={{ textAlign: "center" }}>
+            {pieMeasure === "oz"
+              ? "Fine ounces held, by series. An ounce of gold and an ounce of silver count the same here."
+              : "Melt value at live spot, by series."}{" "}
+            Gold series in yellows, silver in greys.
+            {pieMeasure === "usd" && unpriced > 0 && ` ${unpriced} item${unpriced === 1 ? "" : "s"} left out: no live spot for that metal.`}
+          </div>
+          {/* THE legend for the whole Charts pane: click toggles a series,
+              double-click shows only it. Both charts and the DCA strip follow. */}
+          {legendNames.length > 0 && (
+            <>
+              <div className="comex-legend-list comex-legend-list--horizontal">
+                {legendNames.map((name) => {
+                  const on = sel.has(name);
+                  const absent = !seriesPresentUnderFilter.has(name);
+                  const swatches = swatchesByName.get(name) || ["#3a4152"];
+                  const color = swatches[0];
+                  return (
+                    <button
+                      key={name}
+                      type="button"
+                      className={`comex-legend-item legend-btn-row${on ? "" : " legend-btn--off"}`}
+                      style={{ "--legend-color": color, opacity: absent ? 0.35 : undefined }}
+                      onClick={() => onToggleSeries(name)}
+                      onDoubleClick={() => onSelectOnly(name)}
+                      title={
+                        absent
+                          ? `Nothing in “${name}” under the current filters`
+                          : on
+                            ? "Click to hide · double-click to show only this"
+                            : "Click to show"
+                      }
+                    >
+                      {swatches.map((c) => (
+                        <span key={c} className="comex-legend-swatch" style={{ background: c }} />
+                      ))}
+                      <span>{name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="comex-panel-note" style={{ marginTop: 4 }}>
+                {isAll
+                  ? "All series shown. Click a series to hide it, double-click to show only that one."
+                  : `${sel.size} of ${allSeriesNames.length} series shown. `}
+                {!isAll && (
+                  <button type="button" style={{ fontSize: 11 }} onClick={onSelectAll}>
+                    Show all
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+
+        <div style={{ flex: "2 1 420px", minWidth: 300 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 8 }}>
+            <div style={{ fontSize: 13, color: "#c8d0de", fontWeight: 600 }}>
+              {activeMode === "usd" ? "What you paid vs. what it was worth" : "How big the pile got"}
+            </div>
+            <div className="comex-range-selector">
+              {modes.map((m) => (
+                <button
+                  key={m.key}
+                  type="button"
+                  className={`comex-range-btn${activeMode === m.key ? " comex-range-btn--active" : ""}`}
+                  onClick={() => {
+                    setMode(m.key);
+                    setClickedKey(null);
+                  }}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="comex-range-selector" style={{ marginTop: 6 }}>
             {STACK_CHART_WINDOWS.map((w) => (
               <button
                 key={w.label}
@@ -1071,217 +1381,102 @@ function StackCharts({
             <div className="comex-range-selector" style={{ marginTop: 8 }}>
               <label className="form-inline-label">
                 From
-                <input
-                  type="date"
-                  value={customStart}
-                  onChange={(e) => setCustomStart(e.target.value)}
-                  max={customEnd || undefined}
-                />
+                <input type="date" value={customStart} onChange={(e) => setCustomStart(e.target.value)} max={customEnd || undefined} />
               </label>
               <label className="form-inline-label">
                 To
-                <input
-                  type="date"
-                  value={customEnd}
-                  onChange={(e) => setCustomEnd(e.target.value)}
-                  min={customStart || undefined}
-                />
+                <input type="date" value={customEnd} onChange={(e) => setCustomEnd(e.target.value)} min={customStart || undefined} />
               </label>
               {customStart && customEnd && customStart > customEnd && (
-                <span style={{ fontSize: 11, color: "#e05252" }}>Start must be before end.</span>
+                <span style={{ fontSize: 11, color: LOSS_COLOR }}>Start must be before end.</span>
               )}
             </div>
           )}
-        </div>
-
-        <div style={{ flex: "1 1 320px", minWidth: 280 }}>
-          {pinnedDate && (
-            <div className="comex-panel-note" style={{ textAlign: "center" }}>
-              As of {pinnedDate} —{" "}
-              <button type="button" onClick={() => setPinnedDate(null)} style={{ fontSize: 11 }}>
-                clear
-              </button>
+          {activeMode === "usd" && latest && latest.gain != null && (
+            <div style={{ fontSize: 13, margin: "6px 0", color: TEXT_MUTED }}>
+              Today: worth {fmtUsd(latest.melt_value)} against {fmtUsd(latest.spend)} paid{" "}
+              <span style={{ color: latest.gain >= 0 ? WIN_COLOR : LOSS_COLOR }}>
+                ({latest.gain >= 0 ? "+" : ""}{fmtUsd(latest.gain)})
+              </span>
             </div>
           )}
-          {pieData.length === 0 ? (
-            <div className="comex-empty">
-              {allSeriesNames.length === 0 ? "No weighed items yet." : "No series selected — pick one below."}
-            </div>
-          ) : (
-            <ResponsiveContainer width="100%" height={280}>
-              <PieChart>
-                <Pie
-                  data={pieData}
-                  dataKey="value"
-                  nameKey="name"
-                  cx="50%"
-                  cy="50%"
-                  outerRadius={100}
-                  innerRadius={50}
-                  paddingAngle={1}
-                  stroke="#141820"
-                  strokeWidth={2}
-                  label={pieSliceLabel}
-                  labelLine={false}
-                >
-                  {pieData.map((entry) => (
-                    <Cell key={entry.name} fill={entry.color} stroke="#141820" strokeWidth={2} />
-                  ))}
-                </Pie>
-                <Tooltip content={<SeriesPieTooltip />} />
-              </PieChart>
-            </ResponsiveContainer>
-          )}
-          {/* THE legend for the whole Charts pane — a multi-select set.
-              Every chart on this pane (pie, oz-growth, cost-basis) plus the
-              DCA strip render only the selected series and rebuild when the
-              set changes. Toggle a row to show/hide that series; "Only"
-              solos it; "All" restores everything. */}
-          {allSeriesNames.length > 0 && (
-            <>
-              <div className="comex-legend-list comex-legend-list--horizontal">
-                {allSeriesNames.map((name) => {
-                  const on = sel.has(name);
-                  // Series with no items under the current metal filter —
-                  // still shown so toggling stays possible, but greyed and
-                  // marked so it's clear why it contributes nothing.
-                  const absent = metalFilter !== "all" && !seriesPresentUnderFilter.has(name);
-                  return (
-                    <button
-                      key={name}
-                      type="button"
-                      className={`comex-legend-item legend-btn-row${on ? "" : " legend-btn--off"}`}
-                      style={{ "--legend-color": colorByName.get(name), opacity: absent ? 0.35 : undefined }}
-                      onClick={() => onToggleSeries(name)}
-                      onDoubleClick={() => onSelectOnly(name)}
-                      title={
-                        absent
-                          ? `No ${metalFilter} items in “${name}”`
-                          : on
-                            ? "Click to hide · double-click to show only this"
-                            : "Click to show"
-                      }
-                    >
-                      <span className="comex-legend-swatch" style={{ background: colorByName.get(name) }} />
-                      <span>{name}{absent ? ` (no ${metalFilter})` : ""}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="comex-panel-note" style={{ marginTop: 4 }}>
-                {metalFilter !== "all" && `${metalFilter[0].toUpperCase()}${metalFilter.slice(1)} only. `}
-                {isAll
-                  ? "All series shown — click a legend entry to hide it, double-click to show only that one."
-                  : `${sel.size} of ${allSeriesNames.length} series shown. `}
-                {!isAll && (
-                  <button type="button" style={{ fontSize: 11 }} onClick={onSelectAll}>
-                    Show all
-                  </button>
-                )}
-              </div>
-            </>
-          )}
-        </div>
 
-        <div style={{ flex: "1 1 320px", minWidth: 280 }}>
-          {ozGrowthData.length === 0 ? (
-            <div className="comex-empty">
-              {ozGrowthAll.length === 0
-                ? "No dated purchases in the selected series."
-                : "No data in the selected date range — widen the window."}
-            </div>
-          ) : (
-            <ResponsiveContainer width="100%" height={280}>
-              <AreaChart
-                data={ozGrowthData}
-                margin={{ top: 8, right: 16, bottom: 4, left: 4 }}
-                onClick={handleOzChartClick}
-                style={{ cursor: "pointer" }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e2333" />
-                <XAxis dataKey="date" stroke="#5a6278" fontSize={11} minTickGap={40} />
-                <YAxis stroke="#5a6278" fontSize={11} width={60} />
-                <Tooltip content={<OzGrowthTooltip />} />
-                {pinnedDate && <ReferenceLine x={pinnedDate} stroke={TEXT_MUTED} strokeDasharray="3 3" />}
-                {ozSeriesKeys.map((key) => (
-                  <Area
-                    key={key}
-                    type="monotone"
-                    dataKey={key}
-                    name={key}
-                    stackId="oz"
-                    stroke={ozColorByKey.get(key)}
-                    fill={ozColorByKey.get(key)}
-                    fillOpacity={0.55}
-                    strokeWidth={1.5}
-                    isAnimationActive={false}
-                  />
-                ))}
-              </AreaChart>
-            </ResponsiveContainer>
-          )}
-          <div className="comex-panel-note">
-            Cumulative oz held as of each purchase date, stacked by the selected series. Click anywhere on
-            the chart to pin that date — the pie recomputes to show your composition as it stood then, not
-            the current total.
-          </div>
-        </div>
-
-        <div style={{ flex: "1 1 320px", minWidth: 280 }}>
-          {gapLoading ? (
+          {historyLoading ? (
             <div className="comex-empty">Loading value history…</div>
-          ) : gapData.length === 0 ? (
+          ) : historyRows.length === 0 ? (
             <div className="comex-empty">
               {Array.isArray(valueHistory) && valueHistory.length > 0
                 ? "No data in the selected date range — widen the window."
-                : "No value history for the selected series — its purchases may have no date, or predate available price data."}
+                : "No history for the selected series — its purchases may have no date."}
             </div>
           ) : (
-            <ResponsiveContainer width="100%" height={280}>
-              <AreaChart data={gapData} margin={{ top: 8, right: 16, bottom: 4, left: 4 }}>
-                <defs>
-                  {/* Single split gradient — SVG paints top (offset 0%) to
-                      bottom (offset 100%), and the y-axis here runs high
-                      value at top, so zeroOffset is exactly where the
-                      real gap value 0 falls in the [gapMax, gapMin]
-                      domain. Green above the line, red below — a single
-                      Area/fill can't switch color at a data-driven
-                      crossing point any other way in Recharts. */}
-                  <linearGradient id="stackGapFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset={0} stopColor="#4caf76" stopOpacity={0.4} />
-                    <stop offset={zeroOffset} stopColor="#4caf76" stopOpacity={0.08} />
-                    <stop offset={zeroOffset} stopColor="#e05252" stopOpacity={0.08} />
-                    <stop offset={1} stopColor="#e05252" stopOpacity={0.4} />
-                  </linearGradient>
-                  <linearGradient id="stackGapStroke" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset={0} stopColor="#4caf76" />
-                    <stop offset={zeroOffset} stopColor="#4caf76" />
-                    <stop offset={zeroOffset} stopColor="#e05252" />
-                    <stop offset={1} stopColor="#e05252" />
-                  </linearGradient>
-                </defs>
+            <ResponsiveContainer width="100%" height={300}>
+              <ComposedChart data={historyRows} margin={{ top: 8, right: 16, bottom: 4, left: 4 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#1e2333" />
                 <XAxis dataKey="date" stroke="#5a6278" fontSize={11} minTickGap={40} />
-                <YAxis stroke="#5a6278" fontSize={11} tickFormatter={(v) => `$${v.toLocaleString()}`} width={70} />
-                <Tooltip content={<GapTooltip />} />
-                <ReferenceLine y={0} stroke="#5a6278" strokeWidth={1} />
-                <Area
-                  type="monotone" dataKey="gap"
-                  stroke="url(#stackGapStroke)" strokeWidth={2}
-                  fill="url(#stackGapFill)"
-                  isAnimationActive={false}
-                  dot={false}
-                  baseValue={0}
+                <YAxis
+                  stroke="#5a6278"
+                  fontSize={11}
+                  width={activeMode === "usd" ? 70 : 55}
+                  tickFormatter={(v) => (activeMode === "usd" ? `$${Math.round(v).toLocaleString()}` : v.toLocaleString())}
                 />
-              </AreaChart>
+                <Tooltip content={<HistoryTooltip mode={activeMode} />} />
+                {activeMode === "usd" ? (
+                  <>
+                    {heldSilver && (
+                      <Area type="monotone" dataKey="silver_value" name="Silver value" stackId="v"
+                        stroke={SILVER_BASE} fill={SILVER_BASE}
+                        fillOpacity={dim("silver_value") ? 0.12 : 0.45}
+                        strokeOpacity={dim("silver_value") ? 0.3 : 1}
+                        strokeWidth={clickedKey === "silver_value" ? 2.5 : 1.5}
+                        isAnimationActive={false} />
+                    )}
+                    {heldGold && (
+                      <Area type="monotone" dataKey="gold_value" name="Gold value" stackId="v"
+                        stroke={GOLD_BASE} fill={GOLD_BASE}
+                        fillOpacity={dim("gold_value") ? 0.12 : 0.45}
+                        strokeOpacity={dim("gold_value") ? 0.3 : 1}
+                        strokeWidth={clickedKey === "gold_value" ? 2.5 : 1.5}
+                        isAnimationActive={false} />
+                    )}
+                    <Line type="stepAfter" dataKey="spend" name="Cost basis" stroke={COST_COLOR}
+                      strokeDasharray="5 3" dot={false}
+                      strokeOpacity={dim("spend") ? 0.3 : 1}
+                      strokeWidth={clickedKey === "spend" ? 3 : 2}
+                      isAnimationActive={false} />
+                  </>
+                ) : (
+                  <Area type="stepAfter" dataKey={activeMode} name={legend[0].label}
+                    stroke={legend[0].color} fill={legend[0].color} fillOpacity={0.4}
+                    strokeWidth={clickedKey === activeMode ? 2.5 : 1.5} isAnimationActive={false} />
+                )}
+              </ComposedChart>
             </ResponsiveContainer>
           )}
+          <div className="comex-legend-list comex-legend-list--horizontal">
+            {legend.map((e) => (
+              <button
+                key={e.key}
+                type="button"
+                className={`comex-legend-item legend-btn-row${clickedKey === e.key ? " legend-btn-row--baseline" : ""}`}
+                style={{ "--legend-color": e.color }}
+                onClick={() => setClickedKey((k) => (k === e.key ? null : e.key))}
+              >
+                <span
+                  className="comex-legend-swatch"
+                  style={e.key === "spend"
+                    ? { background: "transparent", borderTop: `2px dashed ${e.color}`, height: 0 }
+                    : { background: e.color }}
+                />
+                <span>{e.label}</span>
+              </button>
+            ))}
+          </div>
+          {clickedEntry && <div className="comex-panel-note">{clickedEntry.eli5}</div>}
           <div className="comex-panel-note">
-            {isAll ? "Your whole stack" : sel.size === 1 ? `“${[...sel][0]}”` : `${sel.size} selected series`} —
-            melt value minus cost basis at <strong>weekly</strong> intervals from the first purchase to today,
-            each week valued at that week's <strong>real</strong> silver/gold daily close (Yahoo Finance, back
-            to 2006). Above zero = worth more than paid, below = less. Genuine week-by-week history, not
-            today's spot applied backward.
+            {isAll ? "Your whole stack" : sel.size === 1 ? `“${[...sel][0]}”` : `${sel.size} selected series`}, one
+            point per week from the first purchase to today. Each week is valued at that week's real silver/gold
+            daily close, not today's spot.
           </div>
         </div>
       </div>
@@ -1372,8 +1567,9 @@ function GroupCountCell({ totalCount, byMetalForm }) {
 // Shared table for both Grouped by date and Grouped by series — each row
 // shows only the aggregate (count/oz/value) until clicked, per the user's
 // "I only want to see the aggregate when I first open the tab."
-function GroupList({ groups, error, onOpenGroup, lensCtx }) {
-  const { sortKey, sortDir, toggleSort, sorted } = useSort("label", "asc");
+function GroupList({ groups, error, onOpenGroup, lensCtx, byDate = false }) {
+  // Grouped by date opens newest first; other dimensions open A→Z.
+  const { sortKey, sortDir, toggleSort, sorted } = useSort("label", byDate ? "desc" : "asc");
   const lensOn = !!lensCtx?.state?.data;
   const lensOf = (g) => (lensOn ? lensGroupTotals(g.item_ids, lensCtx.state, lensCtx.lens) : null);
   const fmt = (v) => fmtLensAmount(v, lensCtx?.lens, lensCtx?.grams);
@@ -1381,6 +1577,8 @@ function GroupList({ groups, error, onOpenGroup, lensCtx }) {
     if (key === "lens_paid") return lensOf(g)?.paid_usd;
     if (key === "lens_melt") return lensOf(g)?.melt;
     if (key === "lens_change") return lensOf(g)?.change_pct;
+    // Undated purchases sort last rather than above every real date.
+    if (key === "label" && byDate && g.label === "Unknown date") return null;
     return g[key];
   });
 
@@ -1734,7 +1932,6 @@ function BulkUpdateForm({ itemIds, onDone, onCancel, knownSeries, knownSubTypes 
   const [goldWeight, setGoldWeight] = useState("");
   const [purchaseDate, setPurchaseDate] = useState("");
   const [purchasePrice, setPurchasePrice] = useState("");
-  const [premiumPaid, setPremiumPaid] = useState("");
   const [mintYear, setMintYear] = useState("");
   const [mintMark, setMintMark] = useState("");
   const [mintage, setMintage] = useState("");
@@ -1762,7 +1959,6 @@ function BulkUpdateForm({ itemIds, onDone, onCancel, knownSeries, knownSubTypes 
     if (goldWeight) fields.gold_weight_oz = parseFloat(goldWeight);
     if (purchaseDate) fields.purchase_date = purchaseDate;
     if (purchasePrice) fields.purchase_price = parseFloat(purchasePrice);
-    if (premiumPaid) fields.premium_paid = parseFloat(premiumPaid);
     if (mintYear) fields.mint_year = parseInt(mintYear, 10);
     if (mintMark) fields.mint_mark = mintMark;
     if (mintage) fields.mintage = parseInt(mintage, 10);
@@ -1830,10 +2026,6 @@ function BulkUpdateForm({ itemIds, onDone, onCancel, knownSeries, knownSubTypes 
         <input
           className="research-input" type="number" step="0.01" placeholder="Price paid ($) — leave blank to skip"
           value={purchasePrice} onChange={(e) => setPurchasePrice(e.target.value)}
-        />
-        <input
-          className="research-input" type="number" step="0.01" placeholder="Premium paid ($) — leave blank to skip"
-          value={premiumPaid} onChange={(e) => setPremiumPaid(e.target.value)}
         />
       </div>
 
@@ -2124,7 +2316,6 @@ function ItemDetail({ itemId, onBack, knownSeries, knownSubTypes }) {
   const [count, setCount] = useState("1");
   const [purchaseDate, setPurchaseDate] = useState("");
   const [purchasePrice, setPurchasePrice] = useState("");
-  const [premiumPaid, setPremiumPaid] = useState("");
   const [mintYear, setMintYear] = useState("");
   const [mintMark, setMintMark] = useState("");
   const [mintage, setMintage] = useState("");
@@ -2157,7 +2348,6 @@ function ItemDetail({ itemId, onBack, knownSeries, knownSubTypes }) {
         setCount(String(data.count ?? 1));
         setPurchaseDate(data.purchase_date || "");
         setPurchasePrice(data.purchase_price !== null && data.purchase_price !== undefined ? String(data.purchase_price) : "");
-        setPremiumPaid(data.premium_paid !== null && data.premium_paid !== undefined ? String(data.premium_paid) : "");
         setMintYear(data.mint_year !== null && data.mint_year !== undefined ? String(data.mint_year) : "");
         setMintMark(data.mint_mark || "");
         setMintage(data.mintage !== null && data.mintage !== undefined ? String(data.mintage) : "");
@@ -2192,7 +2382,10 @@ function ItemDetail({ itemId, onBack, knownSeries, knownSubTypes }) {
         count: count ? parseInt(count, 10) : 1,
         purchase_date: purchaseDate || null,
         purchase_price: purchasePrice ? parseFloat(purchasePrice) : null,
-        premium_paid: premiumPaid ? parseFloat(premiumPaid) : null,
+        // premium_paid is a dormant hand-entered column: the UI shows the
+        // calculated premium instead (purchase-evaluator-spec.md Story #2)
+        // and passes the stored value through untouched on save.
+        premium_paid: item?.premium_paid ?? null,
         mint_year: mintYear ? parseInt(mintYear, 10) : null,
         mint_mark: mintMark || null,
         mintage: mintage ? parseInt(mintage, 10) : null,
@@ -2377,8 +2570,20 @@ function ItemDetail({ itemId, onBack, knownSeries, knownSubTypes }) {
           <FormField label="Price paid ($, total for this row)">
             <input className="research-input" type="number" step="0.01" value={purchasePrice} onChange={(e) => setPurchasePrice(e.target.value)} />
           </FormField>
-          <FormField label="Premium paid ($)">
-            <input className="research-input" type="number" step="0.01" value={premiumPaid} onChange={(e) => setPremiumPaid(e.target.value)} />
+          <FormField label="Premium paid (calculated)">
+            {/* Calculated, never typed: a read-only text box so it lines up
+                with the other fields. Formula in the hover title. */}
+            <input
+              className="research-input"
+              type="text"
+              readOnly
+              tabIndex={-1}
+              value={item?.calc_premium_paid != null
+                ? `${item.calc_premium_approx ? "≈ " : ""}${fmtUsd(item.calc_premium_paid)}${item.calc_premium_pct != null ? ` (${item.calc_premium_pct.toFixed(1)}% over melt)` : ""}`
+                : ""}
+              placeholder="— needs price + spot at purchase"
+              title="Price paid − fine oz × spot at purchase"
+            />
           </FormField>
         </div>
         <div className="research-input-row">

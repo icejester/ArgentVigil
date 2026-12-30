@@ -922,6 +922,39 @@ def test_value_history_metal_filter(tmp_db, tmp_stack_db):
     assert both[0]["melt_value"] == pytest.approx(260.0)
 
 
+
+def test_value_history_splits_value_and_oz_by_metal(tmp_db, tmp_stack_db):
+    """Charts pane stacks silver and gold value: each row carries per-metal
+    oz and value that sum to melt_value."""
+    db_module.upsert_settlement_price_rows("XAG_YAHOO_DAILY_CLOSE", [
+        {"date": "2026-01-05", "price": 30.0, "session": "daily"},
+    ])
+    db_module.upsert_settlement_price_rows("XAU_YAHOO_DAILY_CLOSE", [
+        {"date": "2026-01-05", "price": 2000.0, "session": "daily"},
+    ])
+    stack.create_item(_base_fields(series="S", metal="silver", purchase_date="2026-01-05",
+                                   unit_weight_oz=1.0, gold_weight_oz=None, count=2, purchase_price=55.0))
+    stack.create_item(_base_fields(series="G", metal="gold", purchase_date="2026-01-05",
+                                   unit_weight_oz=0.1, silver_weight_oz=None, gold_weight_oz=None,
+                                   count=1, purchase_price=210.0))
+    r = stack.value_history()[0]
+    assert r["silver_oz"] == pytest.approx(2.0)
+    assert r["gold_oz"] == pytest.approx(0.1)
+    assert r["silver_value"] == pytest.approx(60.0)
+    assert r["gold_value"] == pytest.approx(200.0)
+    assert r["silver_value"] + r["gold_value"] == pytest.approx(r["melt_value"])
+
+
+def test_value_history_metal_leg_null_without_close(tmp_db, tmp_stack_db):
+    """A held metal with no close yet is NULL on its own leg, never 0; a
+    metal not held is a real 0."""
+    stack.create_item(_base_fields(series="S", metal="silver", purchase_date="2026-01-05",
+                                   unit_weight_oz=1.0, gold_weight_oz=None, count=1, purchase_price=30.0))
+    r = stack.value_history()[0]
+    assert r["silver_value"] is None
+    assert r["gold_value"] == 0
+    assert r["melt_value"] is None
+
 # --- Reference links ---------------------------------------------------
 
 
@@ -1579,3 +1612,43 @@ def test_lens_gsr_approx_when_either_spot_is_a_daily_close():
          dict(_LENS_PIECES[1], gold_spot_source="manual", silver_spot_source="captured")]
     rows = stack.compute_lens(p, _LENS_SPOT)["lenses"]["usd"]["rows"]
     assert rows[0]["gsr_approx"] is True and rows[1]["gsr_approx"] is False
+
+
+# --- Calculated premium paid (purchase-evaluator-spec.md Story #2) ----------
+
+
+def test_calc_premium_paid_from_frozen_purchase_spot(tmp_stack_db):
+    item_id = stack.create_item(_base_fields(silver_weight_oz=None, unit_weight_oz=1.0, count=10, purchase_price=360.0))
+    stack.set_item_spots([item_id], {"silver_spot_at_purchase": 30.0})
+    v = stack.compute_valuation(stack.get_item(item_id), _spot(silver=50.0))
+    assert v["calc_premium_paid"] == pytest.approx(60.0)  # 360 − 10 × 30, current spot ignored
+    assert v["calc_premium_pct"] == pytest.approx(20.0)
+    assert v["calc_premium_approx"] is False
+
+
+def test_calc_premium_paid_null_without_frozen_spot_or_price(tmp_stack_db):
+    no_spot = stack.get_item(stack.create_item(_base_fields()))
+    assert stack.compute_valuation(no_spot, _spot(silver=30.0))["calc_premium_paid"] is None
+    item_id = stack.create_item(_base_fields(purchase_price=None))
+    stack.set_item_spots([item_id], {"silver_spot_at_purchase": 30.0})
+    assert stack.compute_valuation(stack.get_item(item_id), _spot(silver=30.0))["calc_premium_paid"] is None
+
+
+def test_calc_premium_paid_ignores_hand_entered_column(tmp_stack_db):
+    item_id = stack.create_item(_base_fields(premium_paid=999.0, purchase_price=35.0))
+    stack.set_item_spots([item_id], {"silver_spot_at_purchase": 30.0})
+    assert stack.compute_valuation(stack.get_item(item_id), _spot(silver=30.0))["calc_premium_paid"] == pytest.approx(5.0)
+
+
+def test_calc_premium_paid_bimetallic_needs_both_spots(tmp_stack_db):
+    item_id = stack.create_item(_base_fields(metal="bimetallic", silver_weight_oz=1.0, gold_weight_oz=0.1, purchase_price=400.0))
+    stack.set_item_spots([item_id], {"silver_spot_at_purchase": 30.0})
+    assert stack.compute_valuation(stack.get_item(item_id), _spot())["calc_premium_paid"] is None
+    stack.set_item_spots([item_id], {"gold_spot_at_purchase": 3000.0})
+    assert stack.compute_valuation(stack.get_item(item_id), _spot())["calc_premium_paid"] == pytest.approx(400 - 30 - 300)
+
+
+def test_calc_premium_marked_approx_for_daily_close_spot(tmp_stack_db):
+    item_id = stack.create_item(_base_fields(purchase_price=35.0))
+    stack.set_item_spots([item_id], {"silver_spot_at_purchase": 30.0, "silver_spot_source": "daily_close"})
+    assert stack.compute_valuation(stack.get_item(item_id), _spot())["calc_premium_approx"] is True

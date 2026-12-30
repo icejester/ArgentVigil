@@ -199,6 +199,9 @@ class StackItem(BaseModel):
     numismatic_premium: float | None = None
     unrealized_gain: float | None = None
     unrealized_gain_pct: float | None = None
+    calc_premium_paid: float | None = None
+    calc_premium_pct: float | None = None
+    calc_premium_approx: bool = False
 
 
 class StackReferenceLink(BaseModel):
@@ -306,6 +309,10 @@ class StackValueHistoryPoint(BaseModel):
     spend: float
     melt_value: float | None = None
     gain: float | None = None
+    silver_oz: float = 0.0
+    gold_oz: float = 0.0
+    silver_value: float | None = None
+    gold_value: float | None = None
 
 
 class StackValueHistoryResponse(BaseModel):
