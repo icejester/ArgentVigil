@@ -6,6 +6,8 @@ import {
 import { VAULT_COLORS, TEXT_MUTED, TEXT_SUBTLE } from "./palette";
 import { apiFetch } from "./api_client";
 import { resizeImage } from "./image_resize";
+import { evaluatePurchase } from "./purchase_eval";
+import { WIN_COLOR, LOSS_COLOR } from "./money_supply_shared";
 import {
   LensBar, useLens, lensRow, lensGroupTotals,
   fmtLensAmount, fmtLensChange, lensMeltStyle,
@@ -160,11 +162,6 @@ function fmtOz(v) {
 function fmtOzBare(v) {
   if (v === null || v === undefined) return "—";
   return v.toLocaleString(undefined, { maximumFractionDigits: 4 });
-}
-
-function fmtPct(v) {
-  if (v === null || v === undefined) return "";
-  return ` (${v >= 0 ? "+" : ""}${v.toFixed(1)}%)`;
 }
 
 const SERIES_CUSTOM_SENTINEL = "__custom__";
@@ -494,192 +491,199 @@ export default function StackTracker() {
   const [lensGrams, setLensGrams] = useState(false);
   const lensState = useLens(filteredItems.map((i) => i.id), items.length, items);
   const lensCtx = { state: lensState, lens, grams: lensGrams };
+  const [showEvaluator, setShowEvaluator] = useState(false);
 
   return (
     <div className="app-shell">
-      <details className="collapsible-pane" open>
-        <summary className="collapsible-pane-title">
+      <div className="comex-panel">
+        <div className="comex-panel-header">
           <span>Stack</span>
-        </summary>
-        <div className="collapsible-pane-body">
           {view === "list" && (
-            <div>
-              <SummaryStrip summary={summary} />
-              <LensBar lensState={lensState} lens={lens} setLens={setLens} grams={lensGrams} setGrams={setLensGrams} onBackfilled={refresh} />
-              <div className="research-input-row" style={{ margin: "12px 0", flexWrap: "wrap" }}>
-                <button type="button" onClick={() => setView("add")}>+ Add</button>
-                <label className="form-inline-label">
-                  Group by
-                  <select
-                    value={groupBy}
-                    onChange={(e) => switchGroupBy(e.target.value)}
-                  >
-                    {GROUP_BY_OPTIONS.map((o) => (
-                      <option key={o.key} value={o.key}>{o.label}</option>
+            <button type="button" onClick={() => setShowEvaluator((v) => !v)} aria-expanded={showEvaluator}>
+              {showEvaluator ? "✕ Close evaluator" : "Evaluate a purchase"}
+            </button>
+          )}
+        </div>
+        {view === "list" && (
+          <>
+            <DcaStrip
+              summary={summary}
+              items={filteredItems}
+              metalFilter={metalFilter}
+              formFilter={formFilter}
+              selectedSeries={selectedSeries}
+              allSeriesNames={allSeriesNames}
+            />
+            <HoldingsLine summary={summary} />
+            {showEvaluator && <PurchaseEvaluator summary={summary} />}
+
+            <StackCharts
+              seriesGroups={groupItemsBy(filteredItems, "series")}
+              items={filteredItems}
+              metalFilter={metalFilter}
+              formFilter={formFilter}
+              dateFromFilter={dateFromFilter}
+              dateToFilter={dateToFilter}
+              selectedSeries={selectedSeries}
+              allSeriesNames={allSeriesNames}
+              onToggleSeries={(name) =>
+                setSelectedSeries((prev) => {
+                  const base = prev ?? new Set(allSeriesNames);
+                  const next = new Set(base);
+                  if (next.has(name)) next.delete(name);
+                  else next.add(name);
+                  // Never let the pane go fully empty — toggling off the
+                  // last one snaps back to all-on.
+                  return next.size === 0 ? new Set(allSeriesNames) : next;
+                })
+              }
+              onSelectOnly={(name) => setSelectedSeries(new Set([name]))}
+              onSelectAll={() => setSelectedSeries(new Set(allSeriesNames))}
+            />
+
+            <details className="collapsible-pane">
+              <summary className="collapsible-pane-title">Purchase history</summary>
+              <div className="collapsible-pane-body">
+                <LensBar lensState={lensState} lens={lens} setLens={setLens} grams={lensGrams} setGrams={setLensGrams} onBackfilled={refresh} />
+                <div className="research-input-row" style={{ margin: "12px 0", flexWrap: "wrap" }}>
+                  <button type="button" onClick={() => setView("add")}>+ Add</button>
+                  <label className="form-inline-label">
+                    Group by
+                    <select
+                      value={groupBy}
+                      onChange={(e) => switchGroupBy(e.target.value)}
+                    >
+                      {GROUP_BY_OPTIONS.map((o) => (
+                        <option key={o.key} value={o.key}>{o.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <select value={metalFilter} onChange={(e) => setMetalFilter(e.target.value)}>
+                    <option value="all">All metals</option>
+                    <option value="silver">Silver</option>
+                    <option value="gold">Gold</option>
+                  </select>
+                  <select value={formFilter} onChange={(e) => setFormFilter(e.target.value)}>
+                    <option value="all">All forms</option>
+                    {FORMS.map((f) => (
+                      <option key={f} value={f}>{f[0].toUpperCase() + f.slice(1)}</option>
                     ))}
                   </select>
-                </label>
-                <select value={metalFilter} onChange={(e) => setMetalFilter(e.target.value)}>
-                  <option value="all">All metals</option>
-                  <option value="silver">Silver</option>
-                  <option value="gold">Gold</option>
-                </select>
-                <select value={formFilter} onChange={(e) => setFormFilter(e.target.value)}>
-                  <option value="all">All forms</option>
-                  {FORMS.map((f) => (
-                    <option key={f} value={f}>{f[0].toUpperCase() + f.slice(1)}</option>
-                  ))}
-                </select>
-                <label className="form-inline-label">
-                  From
-                  <input type="date" value={dateFromFilter} onChange={(e) => setDateFromFilter(e.target.value)} />
-                </label>
-                <label className="form-inline-label">
-                  To
-                  <input type="date" value={dateToFilter} onChange={(e) => setDateToFilter(e.target.value)} />
-                </label>
-                {(dateFromFilter || dateToFilter) && (
-                  <button type="button" onClick={() => { setDateFromFilter(""); setDateToFilter(""); }}>
-                    Clear dates
-                  </button>
+                  <label className="form-inline-label">
+                    From
+                    <input type="date" value={dateFromFilter} onChange={(e) => setDateFromFilter(e.target.value)} />
+                  </label>
+                  <label className="form-inline-label">
+                    To
+                    <input type="date" value={dateToFilter} onChange={(e) => setDateToFilter(e.target.value)} />
+                  </label>
+                  {(dateFromFilter || dateToFilter) && (
+                    <button type="button" onClick={() => { setDateFromFilter(""); setDateToFilter(""); }}>
+                      Clear dates
+                    </button>
+                  )}
+                  <select value={photoFilter} onChange={(e) => setPhotoFilter(e.target.value)}>
+                    <option value="all">All items</option>
+                    <option value="has">📷 Has photos</option>
+                    <option value="none">No photos</option>
+                  </select>
+                </div>
+                <div className="comex-panel-note" style={{ margin: "-4px 0 8px" }}>
+                  Form: {FORMS.map((f) => `${formIcon(f)} ${f[0].toUpperCase() + f.slice(1)}`).join("  ·  ")}
+                  {"  —  color: "}
+                  <span style={{ color: metalIconColor("gold") }}>● gold</span>
+                  {" / "}
+                  <span style={{ color: metalIconColor("silver") }}>● silver</span>
+                </div>
+
+                {groupBy === "none" && (
+                  <ItemList lensCtx={lensCtx} items={filteredItems} error={listError} onOpen={openItem} onBulkUpdated={refresh} knownSeries={knownSeriesNames} knownSubTypes={knownSubTypeNames} />
                 )}
-                <select value={photoFilter} onChange={(e) => setPhotoFilter(e.target.value)}>
-                  <option value="all">All items</option>
-                  <option value="has">📷 Has photos</option>
-                  <option value="none">No photos</option>
-                </select>
-              </div>
-              <div className="comex-panel-note" style={{ margin: "-4px 0 8px" }}>
-                Form: {FORMS.map((f) => `${formIcon(f)} ${f[0].toUpperCase() + f.slice(1)}`).join("  ·  ")}
-                {"  —  color: "}
-                <span style={{ color: metalIconColor("gold") }}>● gold</span>
-                {" / "}
-                <span style={{ color: metalIconColor("silver") }}>● silver</span>
-              </div>
 
-              {groupBy === "none" && (
-                <ItemList lensCtx={lensCtx} items={filteredItems} error={listError} onOpen={openItem} onBulkUpdated={refresh} knownSeries={knownSeriesNames} knownSubTypes={knownSubTypeNames} />
-              )}
-
-              {/* Level 1: top-level groups (Date/Series/Metal/Form). */}
-              {groupBy !== "none" && !activeSeriesGroupIds && !activeGroupIds && (
-                <GroupList
-                  lensCtx={lensCtx}
-                  groups={groupItemsBy(filteredItems, groupBy)}
-                  error={listError}
-                  onOpenGroup={handleOpenGroup}
-                />
-              )}
-
-              {/* Level 2 (series only): sub_type breakdown within the
-                  clicked series — only reached when that series has 2+
-                  distinct sub_type values (see handleOpenGroup); a series
-                  with no real sub_type variation skips straight to Level 3. */}
-              {groupBy === "series" && activeSeriesGroupIds && !activeGroupIds && (
-                <div>
-                  <button type="button" onClick={backToSeriesGroups}>← Back to series groups</button>
-                  <div className="comex-panel-note" style={{ margin: "4px 0" }}>{activeSeriesLabel}</div>
+                {/* Level 1: top-level groups (Date/Series/Metal/Form). */}
+                {groupBy !== "none" && !activeSeriesGroupIds && !activeGroupIds && (
                   <GroupList
+                    key={groupBy}
+                    byDate={groupBy === "date"}
                     lensCtx={lensCtx}
-                    groups={groupItemsBy(filteredItems.filter((i) => activeSeriesGroupIds.includes(i.id)), "sub_type")}
+                    groups={groupItemsBy(filteredItems, groupBy)}
                     error={listError}
-                    onOpenGroup={(g) => setActiveGroupIds(g.item_ids)}
+                    onOpenGroup={handleOpenGroup}
                   />
-                </div>
-              )}
+                )}
 
-              {/* Level 3 (or Level 2 for non-series dimensions): the actual items. */}
-              {groupBy !== "none" && activeGroupIds && (
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => (activeSeriesGroupIds ? setActiveGroupIds(null) : backToSeriesGroups())}
-                  >
-                    ← Back to {activeSeriesGroupIds ? activeSeriesLabel : GROUP_BY_OPTIONS.find((o) => o.key === groupBy)?.label.toLowerCase()}
-                  </button>
-                  <ItemList
-                    lensCtx={lensCtx}
-                    items={filteredItems.filter((i) => activeGroupIds.includes(i.id))}
-                    error={listError}
-                    onOpen={openItem}
-                    onBulkUpdated={refresh}
-                    knownSeries={knownSeriesNames}
-                    knownSubTypes={knownSubTypeNames}
-                  />
-                </div>
-              )}
+                {/* Level 2 (series only): sub_type breakdown within the
+                    clicked series — only reached when that series has 2+
+                    distinct sub_type values (see handleOpenGroup); a series
+                    with no real sub_type variation skips straight to Level 3. */}
+                {groupBy === "series" && activeSeriesGroupIds && !activeGroupIds && (
+                  <div>
+                    <button type="button" onClick={backToSeriesGroups}>← Back to series groups</button>
+                    <div className="comex-panel-note" style={{ margin: "4px 0" }}>{activeSeriesLabel}</div>
+                    <GroupList
+                      lensCtx={lensCtx}
+                      groups={groupItemsBy(filteredItems.filter((i) => activeSeriesGroupIds.includes(i.id)), "sub_type")}
+                      error={listError}
+                      onOpenGroup={(g) => setActiveGroupIds(g.item_ids)}
+                    />
+                  </div>
+                )}
 
-              <DcaStrip
-                summary={summary}
-                items={filteredItems}
-                metalFilter={metalFilter}
-                formFilter={formFilter}
-                selectedSeries={selectedSeries}
-                allSeriesNames={allSeriesNames}
-              />
-              <StackCharts
-                seriesGroups={groupItemsBy(filteredItems, "series")}
-                items={filteredItems}
-                metalFilter={metalFilter}
-                formFilter={formFilter}
-                dateFromFilter={dateFromFilter}
-                dateToFilter={dateToFilter}
-                selectedSeries={selectedSeries}
-                allSeriesNames={allSeriesNames}
-                onToggleSeries={(name) =>
-                  setSelectedSeries((prev) => {
-                    const base = prev ?? new Set(allSeriesNames);
-                    const next = new Set(base);
-                    if (next.has(name)) next.delete(name);
-                    else next.add(name);
-                    // Never let the pane go fully empty — toggling off the
-                    // last one snaps back to all-on.
-                    return next.size === 0 ? new Set(allSeriesNames) : next;
-                  })
-                }
-                onSelectOnly={(name) => setSelectedSeries(new Set([name]))}
-                onSelectAll={() => setSelectedSeries(new Set(allSeriesNames))}
-              />
-            </div>
-          )}
-          {view === "detail" && <ItemDetail itemId={activeItemId} onBack={backToList} knownSeries={knownSeriesNames} knownSubTypes={knownSubTypeNames} />}
-          {view === "add" && <AddForm onDone={backToList} onCancel={backToList} knownSeries={knownSeriesNames} knownSubTypes={knownSubTypeNames} />}
-        </div>
-      </details>
+                {/* Level 3 (or Level 2 for non-series dimensions): the actual items. */}
+                {groupBy !== "none" && activeGroupIds && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => (activeSeriesGroupIds ? setActiveGroupIds(null) : backToSeriesGroups())}
+                    >
+                      ← Back to {activeSeriesGroupIds ? activeSeriesLabel : GROUP_BY_OPTIONS.find((o) => o.key === groupBy)?.label.toLowerCase()}
+                    </button>
+                    <ItemList
+                      lensCtx={lensCtx}
+                      items={filteredItems.filter((i) => activeGroupIds.includes(i.id))}
+                      error={listError}
+                      onOpen={openItem}
+                      onBulkUpdated={refresh}
+                      knownSeries={knownSeriesNames}
+                      knownSubTypes={knownSubTypeNames}
+                    />
+                  </div>
+                )}
+              </div>
+            </details>
+          </>
+        )}
+        {view === "detail" && <ItemDetail itemId={activeItemId} onBack={backToList} knownSeries={knownSeriesNames} knownSubTypes={knownSubTypeNames} />}
+        {view === "add" && <AddForm onDone={backToList} onCancel={backToList} knownSeries={knownSeriesNames} knownSubTypes={knownSubTypeNames} />}
+      </div>
     </div>
   );
 }
 
 // --- List view -------------------------------------------------------
 
-function SummaryStrip({ summary }) {
+// Second row of the Stack panel: ounces held (left) and current melt
+// value (right) — melt only, at live spot, so numismatic value is not
+// included. Nulls show "—", never 0.
+function HoldingsLine({ summary }) {
   if (!summary) return null;
+  const melt = summary.value_by_metal;
+  // A held metal with no live spot makes the total unknown, not partial.
+  const missingSpot =
+    (summary.total_silver_oz > 0 && summary.spot_silver == null) ||
+    (summary.total_gold_oz > 0 && summary.spot_gold == null);
+  const meltTotal = missingSpot ? null : (melt?.silver || 0) + (melt?.gold || 0);
+  const label = { color: TEXT_SUBTLE, fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em" };
   return (
-    <div className="comex-panel-header">
-      <div>
-        <div className="comex-panel-note">Total spent</div>
-        <div>{fmtUsd(summary.total_spent)}</div>
-      </div>
-      <div>
-        <div className="comex-panel-note">Unrealized gain/loss</div>
-        <div>
-          {fmtUsd(summary.total_unrealized_gain)}
-          {summary.total_unrealized_gain_pct !== null && summary.total_unrealized_gain_pct !== undefined
-            ? ` (${summary.total_unrealized_gain_pct.toFixed(1)}%)`
-            : ""}
-        </div>
-      </div>
-      <div>
-        <div className="comex-panel-note">Current value</div>
-        <div>{fmtUsd(summary.total_current_value)}</div>
-      </div>
-      <div>
-        <div className="comex-panel-note">Held</div>
-        <div>
-          {fmtOz(summary.total_silver_oz)} Ag{fmtPct(summary.silver_gain_pct)} /{" "}
-          {fmtOz(summary.total_gold_oz)} Au{fmtPct(summary.gold_gain_pct)}
-        </div>
-      </div>
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12, flexWrap: "wrap", padding: "0 2px" }}>
+      <span style={{ fontSize: 15 }}>
+        <span style={label}>Ounces held </span>
+        {fmtOz(summary.total_silver_oz)} Ag / {fmtOz(summary.total_gold_oz)} Au
+      </span>
+      <span style={{ fontSize: 15, textAlign: "right" }}>
+        <span style={label}>Current melt value </span>
+        {fmtUsd(meltTotal)}
+      </span>
     </div>
   );
 }
@@ -774,6 +778,149 @@ function DcaStrip({ summary, items, metalFilter, formFilter, selectedSeries, all
           <DcaLine label={`Gold${scopeLabel}`} dca={goldDca} spot={summary.spot_gold} />
         </div>
       )}
+    </div>
+  );
+}
+
+// Purchase Evaluator (specs/purchase-evaluator-spec.md) — a what-if
+// sanity check: "how will this purchase change my DCA?" Nothing is
+// persisted. Scope is always the whole metal (every Ag or every Au item,
+// never the tab's filters), read from portfolio_summary so "DCA now"
+// matches the unfiltered DCA strip. Price is all-in (shipping/tax
+// included). DCA after is green when it goes down, red when it goes up,
+// with an arrow + signed change so color is never the only cue.
+function PurchaseEvaluator({ summary }) {
+  const [metal, setMetal] = useState("silver");
+  const [qty, setQty] = useState("1");
+  const [unitPick, setUnitPick] = useState("1");
+  const [unitCustom, setUnitCustom] = useState("");
+  const [priceMode, setPriceMode] = useState("total");
+  const [price, setPrice] = useState("");
+  const [spotOverride, setSpotOverride] = useState({ silver: "", gold: "" });
+
+  if (!summary) return null;
+  const liveSpot = metal === "silver" ? summary.spot_silver : summary.spot_gold;
+  const userSpot = spotOverride[metal];
+  const spot = userSpot !== "" ? parseFloat(userSpot) : liveSpot;
+  const pileOz = metal === "silver" ? summary.total_silver_oz : summary.total_gold_oz;
+  const pileDca = metal === "silver" ? summary.silver_dca : summary.gold_dca;
+  const spent = pileDca !== null && pileDca !== undefined && pileOz ? pileDca * pileOz : null;
+  const unitOz = unitPick === "custom" ? unitCustom : unitPick;
+  const qtyN = parseFloat(qty);
+  const priceN = price === "" ? null : parseFloat(price);
+  const totalPrice =
+    priceN === null || !Number.isFinite(priceN) ? null
+      : priceMode === "total" ? priceN
+        : Number.isFinite(qtyN) ? priceN * qtyN : null;
+  const r = evaluatePurchase({ spent, oz: pileOz, qty, unitOz, price: totalPrice, spot });
+
+  const dcaColor = r.direction === "down" ? WIN_COLOR : r.direction === "up" ? LOSS_COLOR : TEXT_MUTED;
+  const arrow = r.direction === "down" ? "▼" : r.direction === "up" ? "▲" : r.direction === "flat" ? "=" : "";
+  const metalLabel = metal === "silver" ? "silver" : "gold";
+  const label = { fontSize: 11, color: TEXT_SUBTLE, textTransform: "uppercase", letterSpacing: "0.06em", fontWeight: 600 };
+  const big = { fontSize: 20, fontWeight: 700 };
+
+  const cell = { display: "flex", flexDirection: "column", gap: 2 };
+  return (
+    <div style={{ border: "1px solid #2e3547", borderRadius: 6, padding: "14px 16px", background: "#10141b" }}>
+      <div className="comex-panel-header" style={{ marginBottom: 12 }}>
+        <span>Evaluate a purchase</span>
+        <span className="comex-panel-note" style={{ textTransform: "none", letterSpacing: 0, fontWeight: 400 }}>
+          What-if only — nothing is saved
+        </span>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(260px, 360px) 1fr", gap: 28, alignItems: "start" }}>
+        {/* Inputs */}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          <FormField label="Metal">
+            <select className="stack-combo-select" value={metal} onChange={(e) => setMetal(e.target.value)}>
+              {METALS.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          </FormField>
+          <FormField label="Quantity">
+            <input className="research-input" type="number" min="1" value={qty} onChange={(e) => setQty(e.target.value)} />
+          </FormField>
+          <FormField label="Weight each (fine oz)">
+            <select className="stack-combo-select" value={unitPick} onChange={(e) => setUnitPick(e.target.value)}>
+              {UNIT_WEIGHT_QUICK_PICKS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+            </select>
+          </FormField>
+          {unitPick === "custom" ? (
+            <FormField label="oz per unit">
+              <input className="research-input" type="number" step="0.0001" value={unitCustom} onChange={(e) => setUnitCustom(e.target.value)} />
+            </FormField>
+          ) : <div />}
+          <FormField label="Price, all-in">
+            <select className="stack-combo-select" value={priceMode} onChange={(e) => setPriceMode(e.target.value)}>
+              <option value="total">Total</option>
+              <option value="unit">Per unit</option>
+            </select>
+          </FormField>
+          <FormField label={priceMode === "total" ? "Total ($)" : "Per unit ($)"}>
+            <input className="research-input" type="number" step="0.01" min="0" value={price} onChange={(e) => setPrice(e.target.value)} />
+            {totalPrice !== null && priceMode === "unit" && <span className="comex-panel-note">= {fmtUsd(totalPrice)} total</span>}
+            {totalPrice !== null && priceMode === "total" && Number.isFinite(qtyN) && qtyN > 0 && (
+              <span className="comex-panel-note">= {fmtUsd(totalPrice / qtyN)} each</span>
+            )}
+          </FormField>
+          <FormField label={userSpot !== "" ? "Your spot ($/oz)" : "Spot ($/oz, live)"}>
+            <div style={{ display: "flex", gap: 4 }}>
+              <input
+                className="research-input" type="number" step="0.01" min="0"
+                placeholder={liveSpot != null ? String(liveSpot) : "no live spot"}
+                value={userSpot !== "" ? userSpot : liveSpot ?? ""}
+                onChange={(e) => setSpotOverride((prev) => ({ ...prev, [metal]: e.target.value }))}
+              />
+              {userSpot !== "" && (
+                <button type="button" onClick={() => setSpotOverride((prev) => ({ ...prev, [metal]: "" }))} title="Use live spot">↺</button>
+              )}
+            </div>
+          </FormField>
+        </div>
+
+        {/* Results */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div style={cell}>
+            <div style={label}>All {metalLabel} DCA</div>
+            <div style={big}>
+              <span>{r.dcaNow !== null ? `${fmtUsd(r.dcaNow)}/oz` : "—"}</span>
+              <span style={{ color: TEXT_MUTED, margin: "0 8px" }}>→</span>
+              <span style={{ color: dcaColor }}>{r.dcaAfter !== null ? `${fmtUsd(r.dcaAfter)}/oz` : "—"}</span>
+            </div>
+            {r.dcaChange !== null && (
+              <div style={{ color: dcaColor, fontWeight: 600 }}>
+                {arrow} {r.dcaChange >= 0 ? "+" : "−"}{fmtUsd(Math.abs(r.dcaChange))}/oz
+                {r.dcaChangePct !== null && ` (${r.dcaChangePct >= 0 ? "+" : "−"}${Math.abs(r.dcaChangePct).toFixed(1)}%)`}
+              </div>
+            )}
+            {r.dcaNow === null && r.dcaAfter !== null && (
+              <div className="comex-panel-note">This would be your first {metalLabel}.</div>
+            )}
+            {r.dcaNeutralPrice !== null && (
+              <div className="comex-panel-note">Pay less than {fmtUsd(r.dcaNeutralPrice)} total and your DCA goes down.</div>
+            )}
+          </div>
+          <div style={cell}>
+            <div style={label}>Premium over spot</div>
+            <div style={big}>
+              {fmtUsd(r.premiumUsd)}
+              <span style={{ fontSize: 14, fontWeight: 400, color: TEXT_MUTED }}>
+                {r.premiumPerOz !== null ? `  ${fmtUsd(r.premiumPerOz)}/oz` : ""}
+                {r.premiumPct !== null ? ` · ${r.premiumPct.toFixed(1)}%` : ""}
+              </span>
+            </div>
+            <div className="comex-panel-note">
+              Melt {fmtUsd(r.meltNew)} at {spot != null && Number.isFinite(spot) ? `${fmtUsd(spot)}/oz` : "— (no spot)"}
+            </div>
+          </div>
+          {r.ozNew !== null && (
+            <div className="comex-panel-note">
+              {fmtOz(r.ozNew)} — {(r.shareOfPile * 100).toFixed(1)}% of your {metalLabel} after this purchase.
+              DCA covers every {metalLabel} item, regardless of the filters below.
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -1372,8 +1519,9 @@ function GroupCountCell({ totalCount, byMetalForm }) {
 // Shared table for both Grouped by date and Grouped by series — each row
 // shows only the aggregate (count/oz/value) until clicked, per the user's
 // "I only want to see the aggregate when I first open the tab."
-function GroupList({ groups, error, onOpenGroup, lensCtx }) {
-  const { sortKey, sortDir, toggleSort, sorted } = useSort("label", "asc");
+function GroupList({ groups, error, onOpenGroup, lensCtx, byDate = false }) {
+  // Grouped by date opens newest first; other dimensions open A→Z.
+  const { sortKey, sortDir, toggleSort, sorted } = useSort("label", byDate ? "desc" : "asc");
   const lensOn = !!lensCtx?.state?.data;
   const lensOf = (g) => (lensOn ? lensGroupTotals(g.item_ids, lensCtx.state, lensCtx.lens) : null);
   const fmt = (v) => fmtLensAmount(v, lensCtx?.lens, lensCtx?.grams);
@@ -1381,6 +1529,8 @@ function GroupList({ groups, error, onOpenGroup, lensCtx }) {
     if (key === "lens_paid") return lensOf(g)?.paid_usd;
     if (key === "lens_melt") return lensOf(g)?.melt;
     if (key === "lens_change") return lensOf(g)?.change_pct;
+    // Undated purchases sort last rather than above every real date.
+    if (key === "label" && byDate && g.label === "Unknown date") return null;
     return g[key];
   });
 
@@ -1734,7 +1884,6 @@ function BulkUpdateForm({ itemIds, onDone, onCancel, knownSeries, knownSubTypes 
   const [goldWeight, setGoldWeight] = useState("");
   const [purchaseDate, setPurchaseDate] = useState("");
   const [purchasePrice, setPurchasePrice] = useState("");
-  const [premiumPaid, setPremiumPaid] = useState("");
   const [mintYear, setMintYear] = useState("");
   const [mintMark, setMintMark] = useState("");
   const [mintage, setMintage] = useState("");
@@ -1762,7 +1911,6 @@ function BulkUpdateForm({ itemIds, onDone, onCancel, knownSeries, knownSubTypes 
     if (goldWeight) fields.gold_weight_oz = parseFloat(goldWeight);
     if (purchaseDate) fields.purchase_date = purchaseDate;
     if (purchasePrice) fields.purchase_price = parseFloat(purchasePrice);
-    if (premiumPaid) fields.premium_paid = parseFloat(premiumPaid);
     if (mintYear) fields.mint_year = parseInt(mintYear, 10);
     if (mintMark) fields.mint_mark = mintMark;
     if (mintage) fields.mintage = parseInt(mintage, 10);
@@ -1830,10 +1978,6 @@ function BulkUpdateForm({ itemIds, onDone, onCancel, knownSeries, knownSubTypes 
         <input
           className="research-input" type="number" step="0.01" placeholder="Price paid ($) — leave blank to skip"
           value={purchasePrice} onChange={(e) => setPurchasePrice(e.target.value)}
-        />
-        <input
-          className="research-input" type="number" step="0.01" placeholder="Premium paid ($) — leave blank to skip"
-          value={premiumPaid} onChange={(e) => setPremiumPaid(e.target.value)}
         />
       </div>
 
@@ -2124,7 +2268,6 @@ function ItemDetail({ itemId, onBack, knownSeries, knownSubTypes }) {
   const [count, setCount] = useState("1");
   const [purchaseDate, setPurchaseDate] = useState("");
   const [purchasePrice, setPurchasePrice] = useState("");
-  const [premiumPaid, setPremiumPaid] = useState("");
   const [mintYear, setMintYear] = useState("");
   const [mintMark, setMintMark] = useState("");
   const [mintage, setMintage] = useState("");
@@ -2157,7 +2300,6 @@ function ItemDetail({ itemId, onBack, knownSeries, knownSubTypes }) {
         setCount(String(data.count ?? 1));
         setPurchaseDate(data.purchase_date || "");
         setPurchasePrice(data.purchase_price !== null && data.purchase_price !== undefined ? String(data.purchase_price) : "");
-        setPremiumPaid(data.premium_paid !== null && data.premium_paid !== undefined ? String(data.premium_paid) : "");
         setMintYear(data.mint_year !== null && data.mint_year !== undefined ? String(data.mint_year) : "");
         setMintMark(data.mint_mark || "");
         setMintage(data.mintage !== null && data.mintage !== undefined ? String(data.mintage) : "");
@@ -2192,7 +2334,10 @@ function ItemDetail({ itemId, onBack, knownSeries, knownSubTypes }) {
         count: count ? parseInt(count, 10) : 1,
         purchase_date: purchaseDate || null,
         purchase_price: purchasePrice ? parseFloat(purchasePrice) : null,
-        premium_paid: premiumPaid ? parseFloat(premiumPaid) : null,
+        // premium_paid is a dormant hand-entered column: the UI shows the
+        // calculated premium instead (purchase-evaluator-spec.md Story #2)
+        // and passes the stored value through untouched on save.
+        premium_paid: item?.premium_paid ?? null,
         mint_year: mintYear ? parseInt(mintYear, 10) : null,
         mint_mark: mintMark || null,
         mintage: mintage ? parseInt(mintage, 10) : null,
@@ -2377,8 +2522,20 @@ function ItemDetail({ itemId, onBack, knownSeries, knownSubTypes }) {
           <FormField label="Price paid ($, total for this row)">
             <input className="research-input" type="number" step="0.01" value={purchasePrice} onChange={(e) => setPurchasePrice(e.target.value)} />
           </FormField>
-          <FormField label="Premium paid ($)">
-            <input className="research-input" type="number" step="0.01" value={premiumPaid} onChange={(e) => setPremiumPaid(e.target.value)} />
+          <FormField label="Premium paid (calculated)">
+            {/* Calculated, never typed: a read-only text box so it lines up
+                with the other fields. Formula in the hover title. */}
+            <input
+              className="research-input"
+              type="text"
+              readOnly
+              tabIndex={-1}
+              value={item?.calc_premium_paid != null
+                ? `${item.calc_premium_approx ? "≈ " : ""}${fmtUsd(item.calc_premium_paid)}${item.calc_premium_pct != null ? ` (${item.calc_premium_pct.toFixed(1)}% over melt)` : ""}`
+                : ""}
+              placeholder="— needs price + spot at purchase"
+              title="Price paid − fine oz × spot at purchase"
+            />
           </FormField>
         </div>
         <div className="research-input-row">

@@ -489,6 +489,39 @@ def compute_valuation(item: dict, spot: dict | None = None) -> dict:
         "numismatic_premium": numismatic_premium,
         "unrealized_gain": unrealized_gain,
         "unrealized_gain_pct": unrealized_gain_pct,
+        **calc_premium_paid(item, silver_total_oz, gold_total_oz),
+    }
+
+
+def calc_premium_paid(item: dict, silver_total_oz=None, gold_total_oz=None) -> dict:
+    """Premium paid over melt at purchase (purchase-evaluator-spec.md Story
+    #2): purchase_price − Σ(fine oz × that metal's frozen spot_at_purchase).
+    Computed at read time, never stored — the hand-entered `premium_paid`
+    column is dormant and not read by the UI. NULL if the price or any
+    needed frozen spot is missing (never a partial melt). `approx` is True
+    when a spot used came from a daily close rather than the moment of
+    purchase."""
+    if silver_total_oz is None and gold_total_oz is None:
+        silver_total_oz, gold_total_oz = _total_weight_oz(item)
+    none = {"calc_premium_paid": None, "calc_premium_pct": None, "calc_premium_approx": False}
+    price = item.get("purchase_price")
+    if price is None or not (silver_total_oz or gold_total_oz):
+        return none
+    melt_then = 0.0
+    approx = False
+    for metal, oz in (("silver", silver_total_oz), ("gold", gold_total_oz)):
+        if not oz:
+            continue
+        spot_then = item.get(f"{metal}_spot_at_purchase")
+        if spot_then is None:
+            return none
+        melt_then += oz * spot_then
+        approx = approx or item.get(f"{metal}_spot_source") == "daily_close"
+    premium = price - melt_then
+    return {
+        "calc_premium_paid": premium,
+        "calc_premium_pct": premium / melt_then * 100 if melt_then else None,
+        "calc_premium_approx": approx,
     }
 
 
